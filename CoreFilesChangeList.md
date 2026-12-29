@@ -26,6 +26,7 @@ This file tracks every modification made on top of upstream Tasmota `v16.1.0` so
   - Sets `Settings->light_fade = 1` by default when building `EZBULB_V1_BUILD` (from `V3.0`).
 - `tasmota/tasmota_xdrv_driver/xdrv_01_9_webserver.ino`
   - Restores/keeps the full OTA "Upgrade by web server" menu (`HTTP_FORM_UPG`) intact.
-  - Customizes `HTTP_END` footer to show `EZHome V5.0 by TH3D Studio LLC | Tasmota <ver> Based`.
+  - Adds the `Update Channel` dropdown (`Stable Release` / `Beta Release (Testing)` / `Custom URL`) guarded by `#ifdef OTA_URL_BETA`, hiding the raw `OTA Url` input box unless `Custom URL` is selected.
+  - Customizes `HTTP_END` footer to show `EZHome 5.0.0-beta1 by TH3D Studio LLC | Tasmota <ver> Based`.
 - `tasmota/tasmota_support/support_tasmota.ino`
   - Adds `EzHomeEsp8266HttpsOta()` (guarded by `ESP8266 && USE_EZHOME_ESP8266_HTTPS_OTA && USE_TLS`) using `BearSSL::WiFiClientSecure_light(16384, 512)` with `setInsecure()`, `setRSAOnly(false)`, multi-hop HTTPS 302 redirect handling with up to 2048-byte `Location` URLs (for GitHub Releases signed Azure Blob URLs), hard OOM guard before BearSSL allocation (`max_blk >= 19000`, `free_heap >= 25000`), heap-allocated 512-byte streaming buffer (off the 4KB `cont` stack), guaranteed `StartWebserver()` recovery on any failure, and automatic `HTTP_UE_TOO_LESS_SPACE` fallback to `EZHome-minimal.bin.gz`.

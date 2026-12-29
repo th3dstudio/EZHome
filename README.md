@@ -48,9 +48,9 @@ Key highlights:
 >
 > Always upload **`EZPlugV2.bin`** when updating an existing plug through the Web UI (`Configuration` -> `Firmware Upgrade` -> `Upgrade by file upload`). **`EZPlugV2.factory.bin`** is ONLY for fresh serial flashing at offset `0x0` and includes the bootloader, partition table, and safeboot partition.
 
-### 1. Initial Upgrade to V5.0 (Web UI Upload)
+### 1. Initial Upgrade to `5.0.0-beta1` (Web UI Upload)
 
-Because older ESP8266 releases lacked HTTPS OTA support (and V4.1 hid the OTA menu on `EZPlug V2`), install V5.0 once via the device Web UI (`Configuration` -> `Firmware Upgrade` -> `Upgrade by file upload`):
+Because older ESP8266 releases lacked HTTPS OTA support (and V4.1 hid the OTA menu on `EZPlug V2`), install `5.0.0-beta1` once via the device Web UI (`Configuration` -> `Firmware Upgrade` -> `Upgrade by file upload`):
 
 - **EZPlug V1:** upload `EZPlug.bin.gz`
 - **EZPlug+ V1:** upload `EZPlugPlus.bin.gz`
@@ -59,17 +59,30 @@ Because older ESP8266 releases lacked HTTPS OTA support (and V4.1 hid the OTA me
 
 ### 2. Apply Updated Defaults (Keep Wi-Fi)
 
-After the device reboots onto V5.0, open `Console` in the Web UI and run:
+After the device reboots onto `5.0.0-beta1`, open `Console` in the Web UI and run:
 
 ```text
 Reset 4
 ```
 
-This resets firmware settings to V5.0 defaults (including the updated US 120V power calibrations, branding, and GitHub Releases OTA URL) while **preserving your Wi-Fi credentials**.
+This resets firmware settings to EZHome defaults (including the updated US 120V power calibrations, branding, and Stable GitHub Releases OTA URL) while **preserving your Wi-Fi credentials**.
 
-### 3. Future Updates (One-Click OTA)
+### 3. Future Updates (One-Click OTA & Channel Selector)
 
-Once a device is running V5.0 and a GitHub Release is published, open `Firmware Upgrade` in the Web UI and click **Start Upgrade** under **Upgrade by web server**. Devices will download and verify the latest release directly from GitHub Releases over HTTPS.
+Once a device is running `5.0.0-beta1` or newer, open `Configuration` -> `Firmware Upgrade` in the Web UI and use the **Update Channel** dropdown under **Upgrade by web server**:
+
+- **Stable Release** *(default after `Reset 4`)* - pulls from `/releases/latest/download/<file>`
+- **Beta Release (Testing)** - pulls from the rolling pre-release tag `/releases/download/beta/<file>` so test devices stay on beta builds across updates
+- **Custom URL** - reveals the raw `OTA Url` input box for custom or vanilla Tasmota URLs
+
+Pick your channel and click **Start Upgrade**. Your chosen channel is saved on the device for future upgrades.
+
+### Repository Branches
+
+| Branch | Purpose |
+| :--- | :--- |
+| **`master`** | Last stable released firmware (`V4.1` until `5.0.0` is promoted to stable) |
+| **`beta`** | Active testing branch matching the rolling GitHub `beta` pre-release (`5.0.0-beta1`) |
 
 > [!NOTE]
 > **Using Vanilla Tasmota Instead?**

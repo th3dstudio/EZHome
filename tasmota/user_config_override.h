@@ -14,7 +14,7 @@
 
 // -- EZHome Firmware Version ---------------------
 #ifndef EZHOME_VERSION
-#define EZHOME_VERSION "V5.0"
+#define EZHOME_VERSION "5.0.0-beta1"
 #endif
 
 // -- Common EZHome Defaults (all products) -------
@@ -155,6 +155,7 @@
   #define USE_EMULATION_WEMO
   #undef OTA_URL
   #define OTA_URL                    "https://github.com/th3dstudio/EZHome/releases/latest/download/EZPlug.bin.gz"
+  #define OTA_URL_BETA               "https://github.com/th3dstudio/EZHome/releases/download/beta/EZPlug.bin.gz"
 #endif
 
 // -- Product: EZPlug+ V1 (ESP8266) ---------------
@@ -178,6 +179,7 @@
   #define USE_HLW8012
   #undef OTA_URL
   #define OTA_URL                    "https://github.com/th3dstudio/EZHome/releases/latest/download/EZPlugPlus.bin.gz"
+  #define OTA_URL_BETA               "https://github.com/th3dstudio/EZHome/releases/download/beta/EZPlugPlus.bin.gz"
 #endif
 
 // -- Product: EZBulb V1 (ESP8266) ----------------
@@ -206,6 +208,7 @@
   #define USE_DGR_LIGHT_SEQUENCE
   #undef OTA_URL
   #define OTA_URL                    "https://github.com/th3dstudio/EZHome/releases/latest/download/EZBulb.bin.gz"
+  #define OTA_URL_BETA               "https://github.com/th3dstudio/EZHome/releases/download/beta/EZBulb.bin.gz"
 #endif
 
 // -- Shared Minimal Fallback (ESP8266 HTTPS) -----
@@ -219,6 +222,7 @@
   #undef USE_PING
   #undef OTA_URL
   #define OTA_URL                    "https://github.com/th3dstudio/EZHome/releases/latest/download/EZHome-minimal.bin.gz"
+  #define OTA_URL_BETA               "https://github.com/th3dstudio/EZHome/releases/download/beta/EZHome-minimal.bin.gz"
 #endif
 
 // -- Product: EZPlug V2 (ESP32-C3) ---------------
@@ -241,6 +245,7 @@
   #define MATTER_ENABLED             true
   #undef OTA_URL
   #define OTA_URL                    "https://github.com/th3dstudio/EZHome/releases/latest/download/EZPlugV2.bin"
+  #define OTA_URL_BETA               "https://github.com/th3dstudio/EZHome/releases/download/beta/EZPlugV2.bin"
 #endif
 
 #endif  // _USER_CONFIG_OVERRIDE_H_
