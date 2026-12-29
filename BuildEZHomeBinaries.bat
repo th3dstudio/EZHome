@@ -34,6 +34,7 @@ copy /Y "build_output\firmware\EZBulb.bin.gz" "Binaries\EZBulb.bin.gz"
 copy /Y "build_output\firmware\EZHome-minimal.bin.gz" "Binaries\EZHome-minimal.bin.gz"
 copy /Y "build_output\firmware\EZPlugV2.bin" "Binaries\EZPlugV2.bin"
 copy /Y "build_output\firmware\EZPlugV2.factory.bin" "Binaries\EZPlugV2.factory.bin"
+if exist "variants\tasmota\tasmota32c3-safeboot.bin" copy /Y "variants\tasmota\tasmota32c3-safeboot.bin" "Binaries\EZPlugV2-safeboot.bin"
 
 echo.
 echo Build complete. Release binaries copied to Binaries\

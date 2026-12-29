@@ -25,28 +25,12 @@
   #include "WiFiClientSecureLightBearSSL.h"
   #include <Updater.h>
 
-// Direct HTTPS OTA helper for ESP8266 using BearSSL (supports GitHub Releases
-// multi-hop 302 redirects with long signed Azure Blob URLs, ECDSA + RSA certs,
-// and 16KB TLS records from release-assets.githubusercontent.com).
-// Returns 0 on success, HTTP_UE_TOO_LESS_SPACE on flash space error, or < 0 on failure.
-static int EzHomeEsp8266HttpsOta(const char *initial_url, String &last_error) {
+// Inner helper so BearSSL client buffers are always freed before returning or restarting the webserver.
+static int EzHomeEsp8266HttpsOtaImpl(const char *initial_url, String &last_error) {
   const uint8_t kMaxRedirects = 6;
   const uint16_t kMaxLocationLen = 2048;
   const uint32_t kStreamTimeoutMs = 15000;
-
-#ifdef USE_WEBSERVER
-  if (Settings->webserver) {
-    StopWebserver();
-  }
-#endif
-  MqttDisconnect();
-
-  uint32_t free_heap = ESP.getFreeHeap();
-  uint32_t max_blk = ESP.getMaxFreeBlockSize();
-  AddLog(LOG_LEVEL_INFO, PSTR("OTA: HTTPS start heap=%u maxblk=%u"), free_heap, max_blk);
-  if (max_blk < 18500) {
-    AddLog(LOG_LEVEL_INFO, PSTR("OTA: Low contiguous heap (%u), attempting anyway"), max_blk);
-  }
+  const size_t kStreamBufSize = 512;
 
   BearSSL::WiFiClientSecure_light client(16384, 512);
   client.setInsecure();
@@ -93,10 +77,10 @@ static int EzHomeEsp8266HttpsOta(const char *initial_url, String &last_error) {
     ESP.wdtFeed();
     if (!client.connect(host.c_str(), port)) {
       int tls_err = client.getLastError();
-      char buf[64];
-      snprintf_P(buf, sizeof(buf), PSTR("TLS connect failed (err %d, heap %u)"), tls_err, ESP.getFreeHeap());
-      last_error = buf;
-      AddLog(LOG_LEVEL_INFO, PSTR("OTA: %s"), buf);
+      char ebuf[64];
+      snprintf_P(ebuf, sizeof(ebuf), PSTR("TLS connect failed (err %d, heap %u)"), tls_err, ESP.getFreeHeap());
+      last_error = ebuf;
+      AddLog(LOG_LEVEL_INFO, PSTR("OTA: %s"), ebuf);
       client.stop();
       return -10;
     }
@@ -140,9 +124,6 @@ static int EzHomeEsp8266HttpsOta(const char *initial_url, String &last_error) {
           }
         } else if (line.length() == 0) {
           break;  // End of headers
-        } else if (line.startsWith(F("Location:")) || line.startsWith(F("location:"))) {
-          location = line.substring(9);
-          location.trim();
         } else {
           int col = line.indexOf(':');
           if (col > 0) {
@@ -182,9 +163,9 @@ static int EzHomeEsp8266HttpsOta(const char *initial_url, String &last_error) {
     }
 
     if (status_code != 200) {
-      char buf[48];
-      snprintf_P(buf, sizeof(buf), PSTR("HTTP error %d"), status_code);
-      last_error = buf;
+      char ebuf[48];
+      snprintf_P(ebuf, sizeof(ebuf), PSTR("HTTP error %d"), status_code);
+      last_error = ebuf;
       client.stop();
       return -20;
     }
@@ -198,10 +179,10 @@ static int EzHomeEsp8266HttpsOta(const char *initial_url, String &last_error) {
     AddLog(LOG_LEVEL_INFO, PSTR("OTA: Downloading %d bytes (heap %u)"), content_length, ESP.getFreeHeap());
     if (!Update.begin((size_t)content_length, U_FLASH)) {
       int uerr = Update.getError();
-      char buf[48];
-      snprintf_P(buf, sizeof(buf), PSTR("Update.begin failed (err %d)"), uerr);
-      last_error = buf;
-      AddLog(LOG_LEVEL_INFO, PSTR("OTA: %s"), buf);
+      char ebuf[48];
+      snprintf_P(ebuf, sizeof(ebuf), PSTR("Update.begin failed (err %d)"), uerr);
+      last_error = ebuf;
+      AddLog(LOG_LEVEL_INFO, PSTR("OTA: %s"), ebuf);
       client.stop();
       if (uerr == UPDATE_ERROR_SPACE) {
         return HTTP_UE_TOO_LESS_SPACE;
@@ -209,14 +190,23 @@ static int EzHomeEsp8266HttpsOta(const char *initial_url, String &last_error) {
       return -30 - uerr;
     }
 
-    uint8_t buf[1024];
+    // Allocate streaming buffer on the heap to stay well inside ESP8266's 4KB cont stack
+    uint8_t *buf = (uint8_t *)malloc(kStreamBufSize);
+    if (!buf) {
+      last_error = F("Out of memory for OTA buffer");
+      Update.end(false);
+      client.stop();
+      return -33;
+    }
+
+    int err = 0;
     size_t written = 0;
     last_rx = millis();
     while ((written < (size_t)content_length) && (client.connected() || client.available())) {
       int avail = client.available();
       if (avail > 0) {
         size_t to_read = (size_t)avail;
-        if (to_read > sizeof(buf)) { to_read = sizeof(buf); }
+        if (to_read > kStreamBufSize) { to_read = kStreamBufSize; }
         size_t remaining = (size_t)content_length - written;
         if (to_read > remaining) { to_read = remaining; }
         int got = client.read(buf, to_read);
@@ -228,8 +218,8 @@ static int EzHomeEsp8266HttpsOta(const char *initial_url, String &last_error) {
             snprintf_P(ebuf, sizeof(ebuf), PSTR("Flash write failed (err %d)"), uerr);
             last_error = ebuf;
             Update.end(false);
-            client.stop();
-            return -40 - uerr;
+            err = -40 - uerr;
+            break;
           }
           written += w;
           last_rx = millis();
@@ -238,8 +228,8 @@ static int EzHomeEsp8266HttpsOta(const char *initial_url, String &last_error) {
         if ((millis() - last_rx) > kStreamTimeoutMs) {
           last_error = F("Download timeout");
           Update.end(false);
-          client.stop();
-          return -31;
+          err = -31;
+          break;
         }
         delay(2);
       }
@@ -247,7 +237,13 @@ static int EzHomeEsp8266HttpsOta(const char *initial_url, String &last_error) {
       yield();
     }
 
+    free(buf);
     client.stop();
+
+    if (err != 0) {
+      return err;
+    }
+
     if (written != (size_t)content_length) {
       char ebuf[64];
       snprintf_P(ebuf, sizeof(ebuf), PSTR("Incomplete download (%u/%d)"), (unsigned)written, content_length);
@@ -271,6 +267,44 @@ static int EzHomeEsp8266HttpsOta(const char *initial_url, String &last_error) {
   last_error = F("Too many redirects");
   client.stop();
   return -13;
+}
+
+// Direct HTTPS OTA helper for ESP8266 using BearSSL (supports GitHub Releases
+// multi-hop 302 redirects with long signed Azure Blob URLs, ECDSA + RSA certs,
+// and 16KB TLS records from release-assets.githubusercontent.com).
+// Returns 0 on success, HTTP_UE_TOO_LESS_SPACE on flash space error, or < 0 on failure.
+static int EzHomeEsp8266HttpsOta(const char *initial_url, String &last_error) {
+#ifdef USE_WEBSERVER
+  if (Settings->webserver) {
+    StopWebserver();
+  }
+#endif
+  MqttDisconnect();
+
+  uint32_t free_heap = ESP.getFreeHeap();
+  uint32_t max_blk = ESP.getMaxFreeBlockSize();
+  AddLog(LOG_LEVEL_INFO, PSTR("OTA: HTTPS start heap=%u maxblk=%u"), free_heap, max_blk);
+
+  // Hard OOM guard: WiFiClientSecure_light allocates 16709B RX buffer with unchecked new[]
+  int result;
+  if ((max_blk < 19000) || (free_heap < 25000)) {
+    char ebuf[64];
+    snprintf_P(ebuf, sizeof(ebuf), PSTR("Low heap (%u/%u), reboot and retry"), max_blk, free_heap);
+    last_error = ebuf;
+    AddLog(LOG_LEVEL_INFO, PSTR("OTA: %s"), ebuf);
+    result = -4;
+  } else {
+    result = EzHomeEsp8266HttpsOtaImpl(initial_url, last_error);
+  }
+
+  if (result != 0) {
+#ifdef USE_WEBSERVER
+    if (Settings->webserver) {
+      StartWebserver(Settings->webserver);
+    }
+#endif
+  }
+  return result;
 }
 #endif  // ESP8266 && USE_EZHOME_ESP8266_HTTPS_OTA && USE_TLS
 
