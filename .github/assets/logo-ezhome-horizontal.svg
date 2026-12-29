@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 240" width="900" height="240" role="img" aria-label="TH3D EZHome - Unified Smart Home Firmware">
+  <defs>
+    <linearGradient id="ezhh_bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#181a1f"/>
+      <stop offset="55%" stop-color="#131720"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="ezhh_bar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#008b9c"/>
+      <stop offset="48%" stop-color="#82cbe1"/>
+      <stop offset="100%" stop-color="#db6c04"/>
+    </linearGradient>
+    <linearGradient id="ezhh_roof" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#82cbe1"/>
+      <stop offset="100%" stop-color="#008b9c"/>
+    </linearGradient>
+    <linearGradient id="ezhh_pwr" gradientUnits="userSpaceOnUse" x1="196" y1="218" x2="196" y2="318">
+      <stop offset="0%" stop-color="#fdba74"/>
+      <stop offset="100%" stop-color="#db6c04"/>
+    </linearGradient>
+    <radialGradient id="ezhh_glow" cx="15%" cy="50%" r="36%">
+      <stop offset="0%" stop-color="#008b9c" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#008b9c" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="ezhh_clip">
+      <rect x="2" y="2" width="896" height="236" rx="18"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#ezhh_clip)">
+    <rect x="2" y="2" width="896" height="236" rx="18" fill="url(#ezhh_bg)"/>
+    <rect x="2" y="2" width="896" height="236" fill="url(#ezhh_glow)"/>
+    <rect x="2" y="2" width="896" height="6" fill="url(#ezhh_bar)"/>
+
+    <!-- Emblem badge -->
+    <g transform="translate(34, 34)">
+      <rect x="0" y="0" width="172" height="172" rx="34" fill="#0f172a" stroke="#2c3440" stroke-width="2.5"/>
+      <g transform="translate(10, 8) scale(0.38)">
+        <path d="M 148 80 A 66 66 0 0 1 244 80" fill="none" stroke="#82cbe1" stroke-width="14" stroke-linecap="round" stroke-opacity="0.45"/>
+        <path d="M 166 108 A 42 42 0 0 1 226 108" fill="none" stroke="#82cbe1" stroke-width="14" stroke-linecap="round" stroke-opacity="0.9"/>
+        <path d="M 88 216 L 196 133 L 304 216 V 334 C 304 352 290 366 272 366 H 120 C 102 366 88 352 88 334 Z" fill="#131720"/>
+        <path d="M 42 230 L 196 112 L 350 230" fill="none" stroke="url(#ezhh_roof)" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M 88 216 V 334 C 88 352 102 366 120 366 H 272 C 290 366 304 352 304 334 V 216" fill="none" stroke="#82cbe1" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="196" cy="272" r="68" fill="#0f172a" stroke="#2c3440" stroke-width="5"/>
+        <path d="M 196 222 V 262" fill="none" stroke="url(#ezhh_pwr)" stroke-width="20" stroke-linecap="round"/>
+        <path d="M 162 242 A 44 44 0 1 0 230 242" fill="none" stroke="url(#ezhh_pwr)" stroke-width="20" stroke-linecap="round"/>
+      </g>
+    </g>
+
+    <!-- TH3D Cube + Wordmark -->
+    <g transform="translate(242, 42) scale(0.32)">
+      <path d="M92.876,78.214L75.3,68.038V45.946c0-0.707-0.215-1.306-0.489-1.85c-0.056-0.163-0.162-0.272-0.271-0.435c-0.274-0.381-0.654-0.763-1.034-1.034c-0.112-0.054-0.165-0.163-0.218-0.217L54.079,31.309V17.325c0-2.23-1.796-4.081-4.081-4.081c-2.232,0-4.081,1.851-4.081,4.081v14.039L26.764,42.41c-0.109,0.054-0.109,0.163-0.218,0.217c-0.433,0.272-0.763,0.598-1.034,1.034c-0.109,0.163-0.218,0.272-0.271,0.435c-0.274,0.544-0.489,1.143-0.489,1.85v22.092L7.174,78.159c-1.958,1.142-2.665,3.646-1.522,5.604c1.142,1.959,3.645,2.612,5.603,1.469l17.578-10.12l19.151,11.1c0.056,0,0.109,0,0.165,0.054c0.598,0.272,1.196,0.49,1.849,0.49c0.707,0,1.307-0.218,1.849-0.49c0.112-0.054,0.165-0.054,0.218-0.054l19.154-11.1l17.575,10.12c1.905,1.143,4.408,0.49,5.55-1.469C95.49,81.805,94.781,79.302,92.876,78.214z M45.917,75.601l-13.003-7.563V53.02l13.003,7.509V75.601z M49.998,53.455l-13.003-7.509l13.003-7.563l13.059,7.563L49.998,53.455z M67.138,68.038l-13.059,7.563V60.529l13.059-7.509V68.038z" fill="#82cbe1" fill-rule="evenodd"/>
+    </g>
+    <text x="282" y="64" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="700" letter-spacing="3.2" fill="#82cbe1">TH3D STUDIO LLC</text>
+
+    <text x="242" y="138" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="76" font-weight="800" letter-spacing="1.2" fill="#ffffff">EZHOME</text>
+    <text x="244" y="176" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="19" font-weight="600" letter-spacing="2.2" fill="#94a3b8">UNIFIED SMART HOME FIRMWARE</text>
+
+    <!-- Right-side accent pills -->
+    <rect x="708" y="148" width="154" height="36" rx="10" fill="#2e1c0d" stroke="#db6c04" stroke-width="1.5"/>
+    <text x="785" y="171" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" letter-spacing="1.2" fill="#fdba74">TASMOTA V16.1.0</text>
+  </g>
+
+  <rect x="2" y="2" width="896" height="236" rx="18" fill="none" stroke="#2c3440" stroke-width="2.5"/>
+</svg>

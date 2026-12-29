@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="TH3D EZHome Logo">
+  <defs>
+    <linearGradient id="ezh_bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#181a1f"/>
+      <stop offset="55%" stop-color="#131720"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="ezh_bar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#008b9c"/>
+      <stop offset="48%" stop-color="#82cbe1"/>
+      <stop offset="100%" stop-color="#db6c04"/>
+    </linearGradient>
+    <linearGradient id="ezh_roof" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#82cbe1"/>
+      <stop offset="100%" stop-color="#008b9c"/>
+    </linearGradient>
+    <linearGradient id="ezh_pwr" gradientUnits="userSpaceOnUse" x1="256" y1="234" x2="256" y2="334">
+      <stop offset="0%" stop-color="#fdba74"/>
+      <stop offset="100%" stop-color="#db6c04"/>
+    </linearGradient>
+    <radialGradient id="ezh_glow_t" cx="50%" cy="38%" r="48%">
+      <stop offset="0%" stop-color="#008b9c" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#008b9c" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="ezh_glow_o" cx="76%" cy="76%" r="36%">
+      <stop offset="0%" stop-color="#db6c04" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#db6c04" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="ezh_clip">
+      <rect x="12" y="12" width="488" height="488" rx="92"/>
+    </clipPath>
+    <pattern id="ezh_grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#82cbe1" stroke-width="0.8" stroke-opacity="0.06"/>
+    </pattern>
+  </defs>
+
+  <g clip-path="url(#ezh_clip)">
+    <rect x="12" y="12" width="488" height="488" rx="92" fill="url(#ezh_bg)"/>
+    <rect x="12" y="12" width="488" height="488" fill="url(#ezh_grid)"/>
+    <rect x="12" y="12" width="488" height="488" fill="url(#ezh_glow_t)"/>
+    <rect x="12" y="12" width="488" height="488" fill="url(#ezh_glow_o)"/>
+
+    <!-- Top TH3D accent stripe -->
+    <rect x="12" y="12" width="488" height="12" fill="url(#ezh_bar)"/>
+
+    <!-- Subtle PCB traces -->
+    <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M 12 164 H 74 L 102 192" stroke="#008b9c" stroke-width="2.5" stroke-opacity="0.32"/>
+      <path d="M 500 144 H 434 L 404 174" stroke="#82cbe1" stroke-width="2.2" stroke-opacity="0.22"/>
+      <path d="M 12 368 H 84 L 116 336" stroke="#008b9c" stroke-width="2.2" stroke-opacity="0.26"/>
+      <path d="M 500 356 H 416 L 388 328" stroke="#db6c04" stroke-width="2.5" stroke-opacity="0.34"/>
+    </g>
+    <circle cx="74" cy="164" r="5" fill="#0f172a" stroke="#008b9c" stroke-width="2.5" stroke-opacity="0.55"/>
+    <circle cx="434" cy="144" r="4.5" fill="#82cbe1" fill-opacity="0.45"/>
+    <circle cx="84" cy="368" r="4.5" fill="#008b9c" fill-opacity="0.5"/>
+    <circle cx="416" cy="356" r="5" fill="#0f172a" stroke="#db6c04" stroke-width="2.5" stroke-opacity="0.58"/>
+
+    <!-- Subtle ambient ring -->
+    <circle cx="256" cy="242" r="168" fill="none" stroke="#82cbe1" stroke-width="1.5" stroke-opacity="0.10" stroke-dasharray="10 10"/>
+
+    <!-- Smart Wi-Fi arcs above roof -->
+    <g fill="none" stroke-linecap="round">
+      <path d="M 208 98 A 66 66 0 0 1 304 98" stroke="#82cbe1" stroke-width="11" stroke-opacity="0.42"/>
+      <path d="M 226 122 A 42 42 0 0 1 286 122" stroke="#82cbe1" stroke-width="11" stroke-opacity="0.88"/>
+    </g>
+
+    <!-- House fill under gable -->
+    <path d="M 148 232 L 256 149 L 364 232 V 350 C 364 368 350 382 332 382 H 180 C 162 382 148 368 148 350 Z" fill="#131720" fill-opacity="0.90"/>
+    <!-- House roof -->
+    <path d="M 102 246 L 256 128 L 410 246" fill="none" stroke="url(#ezh_roof)" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- House walls -->
+    <path d="M 148 232 V 350 C 148 368 162 382 180 382 H 332 C 350 382 364 368 364 350 V 232" fill="none" stroke="#82cbe1" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Inner circular power core -->
+    <circle cx="256" cy="288" r="68" fill="#0f172a" stroke="#2c3440" stroke-width="4"/>
+    <path d="M 256 238 V 278" fill="none" stroke="url(#ezh_pwr)" stroke-width="18" stroke-linecap="round"/>
+    <path d="M 222 258 A 44 44 0 1 0 290 258" fill="none" stroke="url(#ezh_pwr)" stroke-width="18" stroke-linecap="round"/>
+
+    <!-- Brand label bar -->
+    <text x="256" y="438" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="44" font-weight="800" letter-spacing="3.5" fill="#ffffff">EZHOME</text>
+    <text x="256" y="468" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" letter-spacing="4.2" fill="#82cbe1">TH3D STUDIO</text>
+
+    <!-- Bottom orange corner accent -->
+    <rect x="330" y="488" width="170" height="12" fill="#db6c04" fill-opacity="0.9"/>
+  </g>
+
+  <rect x="12" y="12" width="488" height="488" rx="92" fill="none" stroke="#2c3440" stroke-width="6"/>
+</svg>

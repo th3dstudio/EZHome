@@ -49,18 +49,20 @@ Key highlights:
 >
 > Always upload **`EZPlugV2.bin`** when updating an existing plug through the Web UI (`Configuration` -> `Firmware Upgrade` -> `Upgrade by file upload`). **`EZPlugV2.factory.bin`** is ONLY for fresh serial flashing at offset `0x0` and includes the bootloader, partition table, and safeboot partition.
 
-### 1. Initial Upgrade to `5.0.0-beta2` (Web UI Upload)
+### 1. Initial Upgrade to `5.0.0-beta3` (Web UI Upload or TH3D EZFinder)
 
-Because older ESP8266 releases lacked HTTPS OTA support (and V4.1 hid the OTA menu on `EZPlug V2`), install `5.0.0-beta2` once via the device Web UI (`Configuration` -> `Firmware Upgrade` -> `Upgrade by file upload`):
+Because older ESP8266 releases lacked HTTPS OTA support (and V4.1 hid the OTA menu on `EZPlug V2`), install `5.0.0-beta3` once via the device Web UI (`Configuration` -> `Firmware Upgrade` -> `Upgrade by file upload`) or bulk-update your whole network using **[TH3D EZFinder](https://github.com/th3dstudio/EZFinder)** (`EZFinder.exe`):
 
 - **EZPlug V1:** upload `EZPlug.bin.gz`
 - **EZPlug+ V1:** upload `EZPlugPlus.bin.gz`
 - **EZBulb V1:** upload `EZBulb.bin.gz`
 - **EZPlug V2:** upload `EZPlugV2.bin`
 
+> **Devices on `5.0.0-beta1` or `5.0.0-beta2`:** Those earlier betas used the single-stage high-RAM ESP8266 HTTPS OTA client. Upload `5.0.0-beta3` once via file upload (or EZFinder) to switch to the new two-stage low-RAM Range HTTPS OTA engine.
+
 ### 2. Apply Updated Defaults (Keep Wi-Fi)
 
-After the device reboots onto `5.0.0-beta2`, open `Console` in the Web UI and run:
+After the device reboots onto `5.0.0-beta3`, open `Console` in the Web UI and run:
 
 ```text
 Reset 4
@@ -83,7 +85,7 @@ Pick your channel and click **Start Upgrade**. Your chosen channel is saved on t
 | Branch | Purpose |
 | :--- | :--- |
 | **`master`** | Last stable released firmware (`V4.1` until `5.0.0` is promoted to stable) |
-| **`beta`** | Active testing branch matching the rolling GitHub `beta` pre-release (`5.0.0-beta2`) |
+| **`beta`** | Active testing branch matching the rolling GitHub `beta` pre-release (`5.0.0-beta3`) |
 
 > [!NOTE]
 > **Using Vanilla Tasmota Instead?**
@@ -111,9 +113,19 @@ Compiled release artifacts are automatically copied into `Binaries/`. See [`Core
 <p><img src=".github/assets/header-community.svg" alt="Community, Documentation and Support" width="100%"></p>
 
 - **<a href="https://community.th3dstudio.com/" target="_blank" rel="noopener">TH3D Maker Community (Discourse Forum)</a>** - Peer troubleshooting, smart plug automations, Home Assistant configs, and slicer profiles.
+- **<a href="https://github.com/th3dstudio/EZFinder" target="_blank" rel="noopener">TH3D EZFinder (Windows App)</a>** - Official Windows subnet scanner and safe bulk firmware updater for EZHome, OctoPrint (EZPi), and Klipper devices.
 - **<a href="https://github.com/th3dstudio/OrcaSlicer-EZPlug" target="_blank" rel="noopener">OrcaSlicer-EZPlug Plugin</a>** - Official TH3D Studio OrcaSlicer 2.5+ plugin for EZPlug power control and print-start wake-up.
 - **<a href="https://th3dstudio.com/support/" target="_blank" rel="noopener">TH3D Support Portal</a>** - Official product guides, wiring docs, and calibration walkthroughs.
 - **<a href="https://th3dstudio.com/contact-us/?topic=support" target="_blank" rel="noopener">Bug Reports &amp; US Technician Support</a>** - Report reproducible firmware issues directly to our engineering team.
+
+### Brand Assets
+
+Reusable EZHome logos are stored in `.github/assets/`:
+
+- [`logo-ezhome.svg`](.github/assets/logo-ezhome.svg) / [`logo-ezhome.png`](.github/assets/logo-ezhome.png) (`512x512` square emblem)
+- [`logo-ezhome-horizontal.svg`](.github/assets/logo-ezhome-horizontal.svg) / [`logo-ezhome-horizontal.png`](.github/assets/logo-ezhome-horizontal.png) (`900x240` horizontal lockup)
+
+See [`AGENTS.md`](AGENTS.md) for official TH3D Studio branding and README guidelines.
 
 ---
 
