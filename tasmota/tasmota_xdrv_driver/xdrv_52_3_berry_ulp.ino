@@ -21,37 +21,23 @@
 #ifdef USE_BERRY_ULP
 #include <berry.h>
 
-// #if defined(CONFIG_IDF_TARGET_ESP32) || defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3) || defined(CONFIG_ULP_COPROC_TYPE_LP_CORE)
 #if defined(CONFIG_ULP_COPROC_ENABLED)
 
 #if defined(CONFIG_IDF_TARGET_ESP32)
 #include "esp32/ulp.h"
 #endif // esp32
-// #if ESP_IDF_VERSION_MAJOR < 5
-//   #if defined(CONFIG_IDF_TARGET_ESP32S2)
-//   #include "esp32s2/ulp.h"
-//   #include "esp32s2/ulp_riscv.h"
-//   #include "esp32s2/ulp_riscv_adc.h"
-//   #endif // s2
-//   #if defined(CONFIG_IDF_TARGET_ESP32S3)
-//   #include "esp32s3/ulp.h"
-//   #include "esp32s3/ulp_riscv.h"
-//   #include "esp32s3/ulp_riscv_adc.h"
-//   #endif //s3
-// #endif // ESP_IDF_VERSION_MAJOR < 5
+
 #include "driver/rtc_io.h"
 #include "driver/gpio.h"
-// #if ESP_IDF_VERSION_MAJOR >= 5
-  #include "esp_adc/adc_oneshot.h"
-  #include "ulp_adc.h"
-  #if defined(CONFIG_ULP_COPROC_TYPE_RISCV) // S2 or S3
-    #include "ulp_riscv.h"
-  #endif // defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3)
-// #else
-//   #include "driver/adc.h"
-// #endif // ESP_IDF_VERSION_MAJOR >= 5
+
+#include "ulp_adc.h"
+#if defined(CONFIG_ULP_COPROC_TYPE_RISCV) // S2 or S3
+  #include "ulp_riscv.h"
+#endif // defined(CONFIG_IDF_TARGET_ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S3)
+
 #ifdef CONFIG_ULP_COPROC_TYPE_LP_CORE
   #include "ulp_lp_core.h"
+  #include "lp_core_uart.h"
   ulp_lp_core_cfg_t be_ulp_lp_core_cfg;
 #endif //CONFIG_ULP_COPROC_TYPE_LP_CORE
 
@@ -109,10 +95,49 @@ extern "C" {
     }
   }
 
-  // `ULP.adc_config(channel:int, attenuation:int, width:int) -> nil`
+  // `ULP.uart_init(rx:int, tx:int, speed:int [, config:int]) -> error:int`
+  // LP core only, config is a `serial.SERIAL_xxx` constant (default 8N1), pin -1 = not used
+  // returns 0 if ok, -2 if rx pin is invalid, -3 if tx pin is invalid, else an ESP_ERR code
+  int32_t be_ULP_uart_init(int32_t rx, int32_t tx, int32_t speed, int32_t config) {
+#ifdef CONFIG_ULP_COPROC_TYPE_LP_CORE
+#if SOC_LP_GPIO_MATRIX_SUPPORTED
+    if ((rx >= 0) && !rtc_gpio_is_valid_gpio((gpio_num_t)rx)) { return -2; }
+    if ((tx >= 0) && !rtc_gpio_is_valid_gpio((gpio_num_t)tx)) { return -3; }
+#else // fixed pins, i.e. ESP32-C6 rx GPIO4 and tx GPIO5
+    if ((rx >= 0) && (rx != LP_UART_DEFAULT_RX_GPIO_NUM)) { return -2; }
+    if ((tx >= 0) && (tx != LP_UART_DEFAULT_TX_GPIO_NUM)) { return -3; }
+#endif
+    if (0 == config) { config = SERIAL_8N1; }
+    uint32_t parity = config & 0x3;             // 0 = none, 2 = even, 3 = odd
+    uint32_t stop_bits = (config >> 4) & 0x3;   // 1 = 1, 2 = 1.5, 3 = 2 stop bits
+    if ((speed <= 0) || (1 == parity) || (0 == stop_bits)) { return ESP_ERR_INVALID_ARG; }
+    lp_core_uart_cfg_t cfg = {
+      .uart_pin_cfg = {
+        .tx_io_num = (gpio_num_t)tx,
+        .rx_io_num = (gpio_num_t)rx,
+        .rts_io_num = GPIO_NUM_NC,              // no flow control, leave the RTS/CTS pins free
+        .cts_io_num = GPIO_NUM_NC,
+      },
+      .uart_proto_cfg = {
+        .baud_rate = speed,
+        .data_bits = (uart_word_length_t)((config >> 2) & 0x3),
+        .parity = (uart_parity_t)parity,
+        .stop_bits = (uart_stop_bits_t)stop_bits,
+        .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
+        .rx_flow_ctrl_thresh = 0,
+      },
+      .lp_uart_source_clk = LP_UART_SCLK_DEFAULT,
+    };
+    return lp_core_uart_init(&cfg);
+#else
+    return ESP_ERR_NOT_SUPPORTED;
+#endif //CONFIG_ULP_COPROC_TYPE_LP_CORE
+  }
+
+  // `ULP.adc_config(channel:int, attenuation:int, width:int) -> error:int`
   // 
   // enums: channel 0-7, attenuation 0-3, width  0-3
-  void be_ULP_adc_config(struct bvm *vm, int32_t channel, int32_t attenuation, int32_t width) {
+  int32_t be_ULP_adc_config(struct bvm *vm, int32_t channel, int32_t attenuation, int32_t width) {
 #if defined(CONFIG_IDF_TARGET_ESP32)
     ulp_adc_cfg_t cfg = {
         .adc_n    = ADC_UNIT_1,
@@ -141,9 +166,7 @@ extern "C" {
     be_raisef(vm, "ulp_adc_config_error", "ULP: not supported before ESP-IDF 5.4");
     esp_err_t err = ESP_FAIL;
 #endif
-    if (err != ESP_OK) {
-      be_raisef(vm, "ulp_adc_config_error", "ULP: invalid code err=%i", err);
-    }
+    return err;
   }
 
   /**
@@ -174,7 +197,7 @@ extern "C" {
 
     if (wake_up_s) {
       AddLog(LOG_LEVEL_INFO, PSTR("ULP: will wake up in %u seconds."), wake_up_s);
-      esp_sleep_enable_timer_wakeup(wake_up_s * 1000000);    
+      esp_sleep_enable_timer_wakeup(wake_up_s * 1000000ULL);    
     }
     esp_sleep_enable_ulp_wakeup();
     esp_deep_sleep_start();

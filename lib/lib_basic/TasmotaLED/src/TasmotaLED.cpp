@@ -24,13 +24,15 @@
 #include "TasmotaLED.h"
 
 // DRAM_ATTR to force in IRAM because we use this in show loop
-static const DRAM_ATTR uint8_t TASMOTALED_CHANNEL_ORDERS[6][3] = {
-    {1, 0, 2},  // GRB (0)
-    {2, 0, 1},  // GBR (1)
+static const DRAM_ATTR uint8_t TASMOTALED_CHANNEL_ORDERS[8][3] = {
+    {1, 0, 2},  // Def=GRB (0)
+    {1, 0, 2},  // GRB (1)
     {0, 1, 2},  // RGB (2)
     {0, 2, 1},  // RBG (3)
     {2, 1, 0},  // BRG (4)
-    {1, 2, 0}   // BGR (5)
+    {1, 2, 0},  // BGR (5)
+    {2, 0, 1},  // GBR (6)
+    {1, 0, 2}   // GRB (7)  // fallback if erroneous value
 };
 
 static const TasmotaLED_Timing TasmotaLED_Timings[] = {
@@ -61,8 +63,7 @@ enum LoggingLevels {LOG_LEVEL_NONE, LOG_LEVEL_ERROR, LOG_LEVEL_INFO, LOG_LEVEL_D
 
 TasmotaLED::TasmotaLED(uint16_t type, uint16_t num_leds) :
   _type(type),
-  _pixel_order((type >> 4) & 0x07),
-  _w_before(type & 0x08),
+  _pixel_reverse(false),
   _timing((type >> 8) & 0xFF),
   _started(false),
   _dirty(true),
@@ -70,19 +71,17 @@ TasmotaLED::TasmotaLED(uint16_t type, uint16_t num_leds) :
   _pixel_count(num_leds),
   _buf_work(nullptr),
   _buf_show(nullptr),
-  _pixel_matrix(&TASMOTALED_CHANNEL_ORDERS[0]),
   _pusher(nullptr)
 {
+  _adjustSubType();   // compute values for _pixel_order, _w_before, _pixel_matrix
   if (_timing > (TasmotaLed_TimingEnd >> 8)) {
     _timing = 0;
   }
   switch (_type & 0x0F) {
-    // case TasmotaLed_1_W:
-    //   _pixel_size = 1;
-    //   break;
     case TasmotaLed_4_WRGB:
       _pixel_size = 4;
       break;
+    case TasmotaLed_1_Def:
     case TasmotaLed_3_RGB:
     default:  // fallback
       _pixel_size = 3;
@@ -108,6 +107,35 @@ TasmotaLED::~TasmotaLED() {
   delete _buf_show;
   _buf_show = nullptr;
 }
+
+// Adjust all internal parameters accouring to sub-type
+void TasmotaLED::_adjustSubType(void) {
+  _pixel_order = (_type >> 4) & 0x07;
+  _pixel_matrix = &TASMOTALED_CHANNEL_ORDERS[_pixel_order];
+  _w_before = _type & 0x80;   // bit 7 sets the position for W channel
+}
+
+void TasmotaLED::SetPixelCount(uint16_t num_leds) {
+  if (num_leds != _pixel_count) {
+    _pixel_count = num_leds;
+    delete _buf_work;
+    _buf_work = new uint8_t[_pixel_count * _pixel_size];
+    memset(_buf_work, 0, _pixel_count * _pixel_size);
+    delete _buf_show;
+    _buf_show = new uint8_t[_pixel_count * _pixel_size];
+    memset(_buf_show, 0, _pixel_count * _pixel_size);
+    if (_pusher) {
+      _pusher->SetPixelCount(_pixel_count);
+    }
+  }
+}
+
+void TasmotaLED::SetPixelSubType(uint8_t subtype) {
+  // subtype is only the 8 lower bits of _type
+  _type = (_type & 0xFF00) | (subtype & 0xFF);
+  _adjustSubType();
+}
+
 
 // Color is passed as 0xWWRRGGBB and copied as WWRRGGBB in _buf_work
 void TasmotaLED::ClearTo(uint32_t wrgb, int32_t first, int32_t last) {
@@ -148,6 +176,11 @@ void TasmotaLED::Show(void) {
     } else {
       uint8_t *buf_from = _buf_work;
       uint8_t *buf_to = _buf_show;
+      int32_t pixel_incr = _pixel_size;         // will be set to negative if reverse
+      if (_pixel_reverse) {
+        buf_from += (_pixel_count - 1) * _pixel_size;
+        pixel_incr = -pixel_incr;
+      }
       if (_pixel_size == 3) {
         // copying with swapping 512 pixels (1536 bytes) takes 124 microseconds to copy, so it's negligeable
         for (uint32_t i = 0; i < _pixel_count; i++) {
@@ -155,17 +188,23 @@ void TasmotaLED::Show(void) {
           buf_to[(*_pixel_matrix)[1]] = buf_from[1];   // G
           buf_to[(*_pixel_matrix)[2]] = buf_from[2];   // B
           buf_to += 3;
-          buf_from += 3;
+          buf_from += pixel_incr;
         }
       } else if (_pixel_size == 4) {
         for (uint32_t i = 0; i < _pixel_count; i++) {
-          if (_w_before) { *buf_to++ = buf_from[3]; }
-          buf_to[(*_pixel_matrix)[0]] = buf_from[0];   // R
-          buf_to[(*_pixel_matrix)[1]] = buf_from[1];   // G
-          buf_to[(*_pixel_matrix)[2]] = buf_from[2];   // B
-          if (!_w_before) { *buf_to++ = buf_from[3]; }
-          buf_to += 3;    // one increment already happened
-          buf_from += 4;
+          if (_w_before) {
+            buf_to[0] = buf_from[0];                       // W
+            buf_to[1 + (*_pixel_matrix)[0]] = buf_from[1]; // R
+            buf_to[1 + (*_pixel_matrix)[1]] = buf_from[2]; // G
+            buf_to[1 + (*_pixel_matrix)[2]] = buf_from[3]; // B
+          } else {
+            buf_to[(*_pixel_matrix)[0]] = buf_from[1];     // R 
+            buf_to[(*_pixel_matrix)[1]] = buf_from[2];     // G 
+            buf_to[(*_pixel_matrix)[2]] = buf_from[3];     // B
+            buf_to[3] = buf_from[0];                       // W
+          }
+          buf_to += 4;
+          buf_from += pixel_incr;
         }
       }
     }

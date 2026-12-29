@@ -19,6 +19,10 @@
 
 #ifdef USE_ZIGBEE
 
+#ifndef ZIGBEE_SERIAL_RX_BUFFER
+#define ZIGBEE_SERIAL_RX_BUFFER 256               // Serial receive buffer in bytes; a larger value survives longer main loop stalls
+#endif
+
 const uint32_t ZIGBEE_LED_SERIAL = 0;     // LED<1> blinks when receiving
 
 #ifdef USE_ZIGBEE_ZNP
@@ -232,7 +236,7 @@ void ZigbeeInputLoop(void) {
 			// compute CRC
       for (uint32_t i=0; i<frame_len-2; i++) {
         crc = crc ^ ((uint16_t)zigbee_buffer->get8(i) << 8);
-        for (uint32_t i=0; i<8; i++) {
+        for (uint32_t j=0; j<8; j++) {
           if (crc & 0x8000) {
             crc = (crc << 1) ^ 0x1021;          // polynom is x^16 + x^12 + x^5 + 1, CCITT standard
           } else {
@@ -299,7 +303,7 @@ void ZigbeeInitSerial(void)
 		AddLog(LOG_LEVEL_DEBUG_MORE, PSTR(D_LOG_ZIGBEE "GPIOs Rx:%d Tx:%d"), Pin(GPIO_ZIGBEE_RX), Pin(GPIO_ZIGBEE_TX));
     // if TasmotaGlobal.seriallog_level is 0, we allow GPIO 13/15 to switch to Hardware Serial
     int32_t uart_num = TasmotaGlobal.seriallog_level ? 1 : 2;
-    ZigbeeSerial = new TasmotaSerial(Pin(GPIO_ZIGBEE_RX), Pin(GPIO_ZIGBEE_TX), uart_num, 0, 256);   // set a receive buffer of 256 bytes
+    ZigbeeSerial = new TasmotaSerial(Pin(GPIO_ZIGBEE_RX), Pin(GPIO_ZIGBEE_TX), uart_num, 0, ZIGBEE_SERIAL_RX_BUFFER);   // set the receive buffer size
     if (ZigbeeSerial == nullptr) {
       AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_ZIGBEE "Failed to allocate TasmotaSerial - aborting Zigbee"));
       return;
@@ -479,7 +483,7 @@ void ZigbeeEZSPSendRaw(const uint8_t *msg, size_t len, bool send_cancel) {
 
       // compute CRC
       crc = crc ^ ((uint16_t)out_byte << 8);
-      for (uint32_t i=0; i<8; i++) {
+      for (uint32_t j=0; j<8; j++) {
         if (crc & 0x8000) {
           crc = (crc << 1) ^ 0x1021;          // polynom is x^16 + x^12 + x^5 + 1, CCITT standard
         } else {
@@ -608,7 +612,8 @@ void ZigbeeProcessInputEZSP(SBuffer &buf) {
       case EZSP_setMulticastTableEntry:   // 6400
       case EZSP_setInitialSecurityState:  // 6800
       case EZSP_getCurrentSecurityState:  // 6900
-      case EZSP_getKey:                   // 6A00
+      case EZSP_getKey:                   // 6A00 - EZSP v8
+      case EZSP_exportKey:                // 1401 - EZSP v13 replacement of getKey
         log_level = LOG_LEVEL_DEBUG;
         break;
     }

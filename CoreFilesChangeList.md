@@ -1,16 +1,31 @@
-This is a list of files that we have modified in the core Tasmota files for our distribution.
+# EZHome Modified Core Files List
 
-This is for our reference to make sure to retain changes made to the core files when merging in the latest Tasmota firmware baseline.
+This file tracks every modification made on top of upstream Tasmota `v16.1.0` so future upstream upgrades stay straightforward.
 
-----------
+## Configuration & Build (Unified)
 
-- 📁`tasmota`
-	- `my_user_config.h`
-		- Setup of our baseline for the products and compile options
-    - 📁`include`
-    	- `tasmota.h`
-			- Add power Calibration for EZPlug V2
-	- 📁`tasmota_xdrv_driver`
-	    - `xdrv_01_9_webserver.ino`
-		    - Customize Web UI Footer
-			- REMOVED OTA BECAUSE CUSTOMERS CANNOT READ...
+- `platformio_override.ini` (tracked)
+  - Defines all 5 EZHome build environments: `EZPlug`, `EZPlugPlus`, `EZBulb`, `EZHome-minimal`, and `EZPlugV2`.
+  - Uses clean `build_flags` without upstream `ota.tasmota.com` `-DOTA_URL` overrides.
+- `tasmota/user_config_override.h` (tracked)
+  - Contains all product customizations formerly spread across `my_user_config.h` in `V3.0` and `V4.1`.
+  - Keeps `tasmota/my_user_config.h` completely untouched from upstream.
+- `.gitignore`
+  - Un-ignores `platformio_override.ini` and `tasmota/user_config_override.h`.
+- `BuildEZHomeBinaries.bat`
+  - Builds all 5 environments relative to the repository root and copies release artifacts into `Binaries/`.
+
+## Core Tasmota Files Modified
+
+- `tasmota/include/tasmota_template.h`
+  - ESP8266: Adds `EZPLUG_V1`, `EZPLUG_PLUS_V1`, and `EZBULB_V1` hardware templates (from `V3.0`).
+  - ESP32-C3: Adds `EZPLUG_V2` hardware template (from `V4.1`).
+- `tasmota/include/tasmota.h`
+  - Conditional US 120V BL0937/HLW8012 Kill-A-Watt calibration defaults for `EZPLUG_PLUS_V1_BUILD` (`V3.0`: `12102`, `1727`, `3842`) and `EZPLUG_V2_BUILD` (`V4.1`: `9058`, `1465`, `3142`).
+- `tasmota/tasmota_support/settings.ino`
+  - Sets `Settings->light_fade = 1` by default when building `EZBULB_V1_BUILD` (from `V3.0`).
+- `tasmota/tasmota_xdrv_driver/xdrv_01_9_webserver.ino`
+  - Restores/keeps the full OTA "Upgrade by web server" menu (`HTTP_FORM_UPG`) intact.
+  - Customizes `HTTP_END` footer to show `EZHome V5.0 by TH3D Studio LLC | Tasmota <ver> Based`.
+- `tasmota/tasmota_support/support_tasmota.ino`
+  - Adds `EzHomeEsp8266HttpsOta()` (guarded by `ESP8266 && USE_EZHOME_ESP8266_HTTPS_OTA && USE_TLS`) using `BearSSL::WiFiClientSecure_light(16384, 512)` with `setInsecure()`, `setRSAOnly(false)`, multi-hop HTTPS 302 redirect handling with up to 2048-byte `Location` URLs (for GitHub Releases signed Azure Blob URLs), and automatic `HTTP_UE_TOO_LESS_SPACE` fallback to `EZHome-minimal.bin.gz`.

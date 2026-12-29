@@ -44,12 +44,13 @@
 const uint8_t WS2812_SCHEMES = 10;      // Number of WS2812 schemes
 
 const char kWs2812Commands[] PROGMEM = "|"  // No prefix
-  D_CMND_LED "|" D_CMND_PIXELS "|" D_CMND_ROTATION "|" D_CMND_WIDTH "|" D_CMND_STEPPIXELS ;
+  D_CMND_LED "|" D_CMND_PIXELS "|" D_CMND_ROTATION "|" D_CMND_WIDTH "|" D_CMND_STEPPIXELS "|" D_CMND_PIXELTYPE ;
 
 void (* const Ws2812Command[])(void) PROGMEM = {
-  &CmndLed, &CmndPixels, &CmndRotation, &CmndWidth, &CmndStepPixels };
+  &CmndLed, &CmndPixels, &CmndRotation, &CmndWidth, &CmndStepPixels, &CmndPixelType };
 
 #include <TasmotaLED.h>
+#include <TasmotaLEDPusher.h>
 
 const uint16_t kLedType = 0;
 // select the right pixel size
@@ -504,6 +505,7 @@ void Ws2812SetColor(uint32_t led, uint8_t red, uint8_t green, uint8_t blue, uint
   lcolor.R = red;
   lcolor.G = green;
   lcolor.B = blue;
+  lcolor.W = white;
   if (led) {
     strip->SetPixelColor(led -1, lcolor.C);  // Led 1 is strip Led 0 -> substract offset 1
   } else {
@@ -610,6 +612,17 @@ void Ws2812ShowScheme(void)
   }
 }
 
+// convert the Settings to a Led type compatible with TasmotaLED
+uint16_t Ws2812SettingsToLedType(void) {
+  uint16_t led_type = kTasLed_Type;         // default value from compile options
+  if (Settings->mbflag2.light_pixels_order != 0) {
+    led_type = (led_type & 0xFF00) | (Settings->mbflag2.light_pixels_order << 4)
+                                    | (Settings->mbflag2.light_pixels_rgbw ? TasmotaLed_4_WRGB : TasmotaLed_3_RGB)
+                                    | (Settings->mbflag2.light_pixels_w_first ? TasmotaLed_Wxxx : 0);
+  }
+  return led_type;
+}
+
 bool Ws2812InitStrip(void)
 {
   if (strip != nullptr) {
@@ -623,7 +636,9 @@ bool Ws2812InitStrip(void)
       AddLog(LOG_LEVEL_ERROR, "LED: No hardware supported");
       return false;
     }
-    strip = new TasmotaLED(kTasLed_Type, Settings->light_pixels);
+    uint16_t led_type = Ws2812SettingsToLedType();
+    strip = new TasmotaLED(led_type, Settings->light_pixels);
+    strip->SetPixelReverse(Settings->light_pixels_reverse);
     strip->SetPusher(pusher);
     strip->Begin();
 
@@ -631,6 +646,33 @@ bool Ws2812InitStrip(void)
     return true;
   }
   return false;
+}
+
+bool Ws2812ChangePixelCount(void)
+{
+  if (strip == nullptr) {
+    return true;
+  }
+  strip->SetPixelCount(Settings->light_pixels);
+  strip->SetPixelReverse(Settings->light_pixels_reverse);
+  Ws2812Clear();
+  return true;
+}
+
+bool Ws2812ChangePixelType(bool clear)
+{
+  if (strip == nullptr) {
+    return true;
+  }
+  uint16_t led_type = Ws2812SettingsToLedType();
+  strip->SetPixelSubType(led_type & 0xFF);    // just submit the lower part
+  strip->SetPixelReverse(Settings->light_pixels_reverse);
+  if (clear) {
+    Ws2812Clear();
+  } else {
+    Ws2812LibStripShow();
+  }
+  return true;
 }
 
 void Ws2812ModuleSelected(void)
@@ -643,12 +685,25 @@ void Ws2812ModuleSelected(void)
     Light.max_scheme++;
 #endif
 
+    // If PixelType setting set, use it to determine RGBW. Otherwise use compile-time default.
+    if (Settings->mbflag2.light_pixels_order != 0) {
+      TasmotaGlobal.light_type = Settings->mbflag2.light_pixels_rgbw ? LT_RGBW : LT_RGB;
+    } else {
 #if (USE_WS2812_CTYPE > NEO_3LED)
     TasmotaGlobal.light_type = LT_RGBW;
 #else
     TasmotaGlobal.light_type = LT_RGB;
 #endif
+    }
     TasmotaGlobal.light_driver = XLGT_01;
+  }
+}
+
+void Ws2812CanShowWait(void) {
+  if (strip) {
+    while (!strip->CanShow()) {
+      yield();
+    }
   }
 }
 
@@ -773,19 +828,53 @@ void CmndLed(void)
 
 void CmndPixels(void)
 {
-  if ((XdrvMailbox.payload > 0) && (XdrvMailbox.payload <= WS2812_MAX_LEDS)) {
-/*
-    Settings->light_pixels = XdrvMailbox.payload;
-    Settings->light_rotation = 0;
-    Ws2812ReinitStrip();   -- does not work with latest NeoPixelBus driver
-    Light.update = true;
-*/
-    Ws2812Clear();                     // Clear all known pixels
-    Settings->light_pixels = XdrvMailbox.payload;
-    Settings->light_rotation = 0;
-    TasmotaGlobal.restart_flag = 2;    // reboot instead
+  uint32_t parm[4] = { Settings->light_pixels, 0 /* reverse = 0 */,
+                       0 /* height = 1 (minus 1) */, 0 /* alternate = 0 */ };
+  if (ParseParameters(4, parm) > 0) {
+    if ((parm[0] > 0) && (parm[0] <= WS2812_MAX_LEDS)) {
+      Ws2812Clear();                     // Clear all known pixels
+      Ws2812CanShowWait();
+      Settings->light_pixels = parm[0];
+      Settings->light_pixels_reverse = parm[1];
+      Settings->light_pixels_height_1 = (parm[2] > 0) ? parm[2] - 1 : 0;
+      Settings->light_pixels_alternate = parm[3];
+      Ws2812ChangePixelCount();
+      Light.update = true;
+    }
   }
-  ResponseCmndNumber(Settings->light_pixels);
+  Response_P(PSTR("{\"Pixels\":%i,\"PixelsReverse\":%i,\"PixelsHeight\":%i,\"PixelsAlternate\":%i}"),
+    Settings->light_pixels, Settings->light_pixels_reverse, Settings->light_pixels_height_1 + 1, Settings->light_pixels_alternate);
+}
+
+void CmndPixelType(void)
+{
+  if ((XdrvMailbox.payload >= 0) && (XdrvMailbox.payload < 32)) {
+    // Value is:
+    // 0 = use compile-time option (default value)
+    // 1..6 = Pixel Order: 1=GRB 2=RGB 3=RBG 4=BRG 5=BGR 6=GBR
+    // Modifiers:
+    // +8 = 4 channels RGBW strip - default is 3 channels RGB
+    // +16 = W channel is sent first - default W channel is sent last
+    uint32_t pixels_order = XdrvMailbox.payload & 0x07;
+    uint32_t pixels_rgbw = (XdrvMailbox.payload & 0x08) ? 1 : 0;
+    uint32_t pixels_w_first = (XdrvMailbox.payload & 0x10) ? 1 : 0;
+    // changing number of channels requires a reboot
+    bool reboot = pixels_rgbw != Settings->mbflag2.light_pixels_rgbw;
+    if (reboot) {
+      TasmotaGlobal.restart_flag = 2;             // force restart if number of channels changed
+    }
+
+    Settings->mbflag2.light_pixels_order = pixels_order;
+    Settings->mbflag2.light_pixels_rgbw = pixels_rgbw;
+    Settings->mbflag2.light_pixels_w_first = pixels_w_first;
+    Ws2812ChangePixelType(reboot);
+  }
+  uint32_t pixel_type = 0;
+  if (Settings->mbflag2.light_pixels_order != 0) {
+    pixel_type = Settings->mbflag2.light_pixels_order | (Settings->mbflag2.light_pixels_rgbw ? 0x08 : 0)
+                                                      | (Settings->mbflag2.light_pixels_w_first ? 0x10 : 0);
+  }
+  ResponseCmndNumber(pixel_type);
 }
 
 void CmndStepPixels(void)

@@ -21,6 +21,8 @@ map_dir = /tmp/map_files/
 Values in .ini files override environment variables
 
 """
+import sys
+import zlib
 import pathlib
 import os
 
@@ -35,13 +37,14 @@ BIN_DIR = "bin_dir"
 DISABLE_MAP_GZ = "disable_map_gz"
 # if set, an alternative path to put generated .map files, relative to project directory
 MAP_DIR = "map_dir"
+# if set to 1, copies output .bin/.bin.gz with build timestamp appended to the filename
+APPEND_TIMESTAMP = "append_timestamp"
 
 # === END AVAILABLE OVERRIDES ===
 
 
 # This is the default output directory
 OUTPUT_DIR = pathlib.Path("build_output")
-
 
 def get_variant(env) -> str:
     """Get the current build variant."""
@@ -125,3 +128,132 @@ def is_env_set(name: str, env):
         val = val.strip()
         return val == "1"
     return False
+
+
+# ---------------------------------------------------------------------------
+# Target detection helper
+#
+# The Berry generator scripts (dump-defines.py, gen-berry-defines.py,
+# gen-berry-structures.py) are wired in as `extra_scripts` and therefore
+# execute during PlatformIO's SCons script-loading phase for *every*
+# invocation - including targets that do not actually compile firmware
+# (upload, erase, monitor, ...).
+#
+# `is_non_build_target(env)` returns True when the user only asked for one
+# of those non-compiling targets, so the Berry pipeline can short-circuit
+# and avoid regenerating .be / .h artifacts.
+# ---------------------------------------------------------------------------
+
+# Targets for which Berry artifact regeneration should be skipped.
+NON_BUILD_TARGETS = frozenset({
+    # filesystem-only uploads (do not compile firmware)
+    "uploadfs", "uploadfsota",
+    # filesystem build/download
+    "buildfs", "downloadfs", "download_fs",
+    # erase variants
+    "erase", "erase_flash", "eraseflash",
+    # info-only / no-op
+    "monitor", "nobuild", "envdump", "exec",
+    "size", "sizedata", "metrics", "idedata", "compiledb",
+    # cleanups
+    "clean", "fullclean", "cleanall",
+    # custom Tasmota targets (see pio-tools/custom_target.py)
+    "reset_target", "factory_flash", "external_crashreport",
+})
+
+def is_non_build_target(env=None):
+    """Return True if the current PlatformIO invocation only requests
+    non-compiling targets (upload, erase, monitor, ...).
+
+    Returns False for the default build (no -t given) and for any
+    invocation that mixes a build-relevant target.
+    """
+    try:
+        from SCons.Script import COMMAND_LINE_TARGETS
+    except ImportError:
+        COMMAND_LINE_TARGETS = []
+
+    if COMMAND_LINE_TARGETS:
+        # SCons targets available - use them directly.
+        return all(t in NON_BUILD_TARGETS for t in COMMAND_LINE_TARGETS)
+
+    # COMMAND_LINE_TARGETS is empty (e.g. VS Code / PlatformIO IDE environment).
+    # Fall back to inspecting sys.argv for known non-build target keywords.
+    argv_lower = [str(a).lower() for a in sys.argv]
+    if any(t == arg for t in NON_BUILD_TARGETS for arg in argv_lower):
+        return True
+
+    return False  # default build
+
+
+def _compress_with_gzip(data, level=9):
+    import zlib
+    if   level < 0: level = 0
+    elif level > 9: level = 9
+    # gzip header without timestamp
+    zobj = zlib.compressobj(level=level, wbits=16 + zlib.MAX_WBITS)
+    return zobj.compress(data) + zobj.flush()
+
+try:
+    import zopfli
+
+    # two python modules call themselves `zopfli`, which one is this?
+    if hasattr(zopfli, 'ZopfliCompressor'):
+        # we seem to have zopflipy
+        from zopfli import ZopfliCompressor, ZOPFLI_FORMAT_GZIP
+        def _compress_with_zopfli(data, iterations=15, maxsplit=15, **kw):
+            zobj = ZopfliCompressor(
+                ZOPFLI_FORMAT_GZIP,
+                iterations=iterations,
+                block_splitting_max=maxsplit,
+                **kw,
+            )
+            return zobj.compress(data) + zobj.flush()
+
+    else:
+        # we seem to have pyzopfli
+        import zopfli.gzip
+        def _compress_with_zopfli(data, iterations=15, maxsplit=15, **kw):
+            return zopfli.gzip.compress(
+                data,
+                numiterations=iterations,
+                blocksplittingmax=maxsplit,
+                **kw,
+            )
+
+    # values based on limited manual testing
+    def _level_to_params(level):
+        if   level == 10: return (15, 15)
+        elif level == 11: return (15, 20)
+        elif level == 12: return (15, 25)
+        elif level == 13: return (15, 30)
+        elif level == 14: return (15, 35)
+        elif level == 15: return (33, 40)
+        elif level == 16: return (67, 45)
+        elif level == 17: return (100, 50)
+        elif level == 18: return (500, 100)
+        elif level >= 19: return (2500, 250)
+        else:
+            raise ValueError(f'Invalid level: {repr(level)}')
+
+    def compress(data, level=None, *, iterations=None, maxsplit=None, **kw):
+        if level is not None and (iterations is not None or maxsplit is not None):
+            raise ValueError("The `level` argument can't be used with `iterations` and/or `maxsplit`!")
+
+        # set parameters based on level or to defaults
+        if iterations is None and maxsplit is None:
+            if level is None: level = 10
+            elif level < 10: return _compress_with_gzip(data, level)
+            iterations, maxsplit = _level_to_params(level)
+
+        if maxsplit is not None:
+            kw['maxsplit'] = maxsplit
+
+        if iterations is not None:
+            kw['iterations'] = iterations
+
+        return _compress_with_zopfli(data, **kw)
+
+except (ImportError, ModuleNotFoundError):
+    def compress(data, level=9, **kw):
+        return _compress_with_gzip(data, level)

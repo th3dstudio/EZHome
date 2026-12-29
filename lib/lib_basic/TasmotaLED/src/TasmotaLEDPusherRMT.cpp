@@ -25,6 +25,12 @@
 #if TASMOTALED_HARDWARE_RMT
 #include <rom/gpio.h>
 #include <esp_check.h>
+#include "esp_idf_version.h"
+#if ESP_IDF_VERSION_MAJOR >= 6
+// IDF 6.x: gpio_matrix_out() renamed to gpio_matrix_output() in esp_private/gpio.h
+#include <esp_private/gpio.h>
+#define gpio_matrix_out(gpio, signal, out_inv, oen_inv) gpio_matrix_output((gpio_num_t)(gpio), signal, out_inv, oen_inv)
+#endif
 
 //**************************************************************************************************************
 // enable AddLog support within a C++ library
@@ -209,6 +215,15 @@ bool TasmotaLEDPusherRMT::Begin(uint16_t pixel_count, uint16_t pixel_size, const
   if (_err != ESP_OK) {
     // AddLog(LOG_LEVEL_INFO, "RMT: cannot enable channel err=%i", ret);
     return false;
+  }
+  return true;
+}
+
+bool TasmotaLEDPusherRMT::SetPixelCount(uint16_t pixel_count) {
+  if (!_initialized) { return false; }
+  if (pixel_count > 0 && _pixel_count != pixel_count) {
+    _pixel_count = pixel_count;
+    return true;
   }
   return true;
 }

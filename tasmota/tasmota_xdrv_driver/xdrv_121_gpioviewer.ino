@@ -29,6 +29,36 @@
  *   GvUrl                  - Show current url
  *   GvUrl 1                - Select default url (GV_BASE_URL)
  *   GvUrl https://thelastoutpostworkshop.github.io/microcontroller_devkit/gpio_viewer_1_5/
+ *
+ * Note 20261211
+ * - GVRelease 1.8.0
+ * - Add support for Arduino Core 4
+ *
+ * Note 20261114
+ * - Add label to pinmodes request - Needs Web application >= v2.3.4
+ *
+ * Note 20251025
+ * - GVRelease 1.7.0
+ * - Add APP partition info
+ * - Add more Information
+ * 
+ * Note 20250503
+ * - GVRelease 1.6.3 (No code change)
+ * 
+ * Note 20250223
+ * - GVRelease 1.6.2 (No code change)
+ * 
+ * Note 20250126
+ * - GVRelease 1.6.1 (No code change)
+ * 
+ * Note 20250116
+ * - GVRelease 1.6.0 (No code change)
+ * 
+ * Note 20250109
+ * - GVRelease 1.5.9 (No code change)
+ * 
+ * Note 20241221
+ * - GVRelease 1.5.8 (No code change)
  * 
  * Note 20240821
  * - GVRelease 1.5.6
@@ -58,7 +88,7 @@
 
 #define XDRV_121              121
 
-#define GV_USE_ESPINFO                     // Provide ESP info
+//#define GV_USE_ESPINFO                   // Add ESP8266 info
 //#define GV_DEBUG
 
 #ifndef GV_PORT
@@ -74,7 +104,7 @@
 
 #define GV_KEEP_ALIVE         1000         // milliseconds - If no activity after this do a heap size event anyway
 
-const char *GVRelease = "1.5.6";
+const char *GVRelease = "1.8.0";
 
 /*********************************************************************************************/
 
@@ -93,10 +123,14 @@ const char *GVRelease = "1.5.6";
 #define GV_OUTPUT_OPEN_DRAIN  0x13
 #define GV_ANALOG             0xC0
 
+#ifdef ESP32
+#include "include/gpio_viewer.h"
+#endif  // ESP32
+
 #ifdef USE_UNISHOX_COMPRESSION
-  #include "./html_compressed/HTTP_GV_PAGE.h"
+#include "./html_compressed/HTTP_GV_PAGE.h"
 #else
-  #include "./html_uncompressed/HTTP_GV_PAGE.h"
+#include "./html_uncompressed/HTTP_GV_PAGE.h"
 #endif  // USE_UNISHOX_COMPRESSION
 
 const char HTTP_GV_EVENT[] PROGMEM =
@@ -112,8 +146,17 @@ enum GVPinTypes {
   GV_AnalogPin = 2
 };
 
+#ifdef ESP32
+#if ESP_ARDUINO_VERSION_MAJOR >= 4
+#if SOC_SDMMC_HOST_SUPPORTED
+  gpio_viewer_detail::SDMMCBusStatus sdmmcBusStatus;
+  portMUX_TYPE sdmmcBusStatusMux = portMUX_INITIALIZER_UNLOCKED;
+#endif  // SOC_SDMMC_HOST_SUPPORTED
+#endif  // ESP_ARDUINO_VERSION_MAJOR >= 4
+#endif  // ESP32
+
 typedef struct {
-  ESP8266WebServer *WebServer;
+  TasmotaWebServer *WebServer;
   Ticker ticker;
   String baseUrl;
   int lastPinStates[MAX_GPIO_PIN];
@@ -121,6 +164,7 @@ typedef struct {
   uint32_t lastSentWithNoActivity;
   uint32_t freeHeap;
   uint32_t freePSRAM;
+  uint32_t eventsCount;
   uint16_t sampling;
   uint16_t init_done;
   uint16_t port;
@@ -131,6 +175,9 @@ typedef struct {
   uint8_t ADCPins[MAX_GPIO_PIN];
   uint8_t TouchPins[MAX_GPIO_PIN];
   uint8_t TouchPinsCount;
+  bool skipPeripheralPins;
+  std::array<peripheral_bus_type_t, MAX_GPIO_PIN> lastPinOwners{};
+  uint32_t lastPinOwnershipSent;
 #endif  // ESP32
   bool mutex;
   bool sse_ready;
@@ -161,7 +208,16 @@ int GetPinMode(uint32_t pin) {
 
 #ifdef ESP32
 #ifdef SOC_ADC_SUPPORTED
+// IDF 5.x and earlier: soc/adc_periph.h; IDF 6.x+: moved to hal/adc_periph.h
+#if __has_include("soc/adc_periph.h")
 #include "soc/adc_periph.h"
+#else
+#include "hal/adc_periph.h"
+#endif
+
+#ifndef SOC_ADC_MAX_CHANNEL_NUM
+#define SOC_ADC_MAX_CHANNEL_NUM ADC_LL_MAX_CHANNEL_NUM
+#endif
 
 int8_t GVDigitalPinToAnalogChannel(uint8_t pin) {
   uint8_t channel = 0;
@@ -176,6 +232,34 @@ int8_t GVDigitalPinToAnalogChannel(uint8_t pin) {
   return -1;
 }
 #endif  // SOC_ADC_SUPPORTED
+
+#ifndef NO_PIN_FUNCTIONS
+#if SOC_GPIO_SUPPORT_HP_PERIPH_PD_SLEEP_WAKEUP && defined(GPIO_IS_HP_PERIPH_PD_WAKEUP_VALID_IO)
+#define GPIOVIEWER_V4_SUPPORTS_GPIO_WAKEUP
+#endif
+#endif
+
+#ifdef GPIOVIEWER_V4_SUPPORTS_GPIO_WAKEUP
+constexpr bool GVisWakeCapablePin(int pin)
+{
+  return GPIO_IS_HP_PERIPH_PD_WAKEUP_VALID_IO(pin);
+}
+#endif  // GPIOVIEWER_V4_SUPPORTS_GPIO_WAKEUP
+
+/*
+#if ESP_ARDUINO_VERSION_MAJOR >= 4 && SOC_SDMMC_HOST_SUPPORTED
+// Call from the sketch's card-management code after mounting or unmounting.
+template <typename SdmmcCard>
+void updateSDMMCBusStatus(SdmmcCard &card)
+{
+  const auto status = gpio_viewer_detail::readSDMMCBusStatus(card);
+  portENTER_CRITICAL(&sdmmcBusStatusMux);
+  sdmmcBusStatus = status;
+  portEXIT_CRITICAL(&sdmmcBusStatusMux);
+}
+#endif  // SOC_SDMMC_HOST_SUPPORTED
+*/
+
 #endif  // ESP32
 
 /*********************************************************************************************/
@@ -205,6 +289,7 @@ bool GVInit(void) {
           GV->TouchPins[GV->TouchPinsCount++] = i;
         }
       }
+      GV->skipPeripheralPins = true;
 #endif  // ESP32
       return true;
     }
@@ -217,7 +302,7 @@ bool GVInit(void) {
 
 void GVBegin(void) {
   if (GV->WebServer == nullptr) {
-    GV->WebServer = new ESP8266WebServer(GV->port);
+    GV->WebServer = new TasmotaWebServer(GV->port);
     // Set CORS headers for global responses
   //  GV->WebServer->sendHeader(F("Access-Control-Allow-Origin"), F("*"));
   //  GV->WebServer->sendHeader(F("Access-Control-Allow-Methods"), F("GET, POST, OPTIONS"));
@@ -232,6 +317,7 @@ void GVBegin(void) {
     GV->WebServer->on("/pinmodes", GVHandlePinModes);
     GV->WebServer->on("/pinfunctions", GVHandlePinFunctions);
     GV->WebServer->begin();
+    GV->eventsCount = 0;
   }
 }
 
@@ -284,6 +370,7 @@ void GVHandleEvents(void) {
   GVWebClient.setSSE(true);
 #endif
   GV->sse_ready = true;                                     // Ready for async updates
+
   if (GV->sampling != 100) {
     GV->ticker.attach_ms(GV->sampling, GVMonitorTask);      // Use Tasmota Scheduler (100) or Ticker (20..99,101..1000)
   }
@@ -321,42 +408,132 @@ void GVHandleSampling(void) {
 
 void GVHandleEspInfo(void) {
 #ifdef GV_USE_ESPINFO
-  String jsonResponse = "{\"chip_model\":\"" + GetDeviceHardware();
-  jsonResponse += "\",\"cores_count\":\"" + String(ESP_getChipCores());
-  jsonResponse += "\",\"chip_revision\":\"" + String(ESP_getChipRevision());
-  jsonResponse += "\",\"cpu_frequency\":\"" + String(ESP.getCpuFreqMHz());
-  jsonResponse += "\",\"cycle_count\":" + String(ESP.getCycleCount());
-  jsonResponse += ",\"mac\":\"" + ESP_getEfuseMac();
+  String jsonResponse = "{";
+  auto appendField = [&](const char *key, const String &value, bool quoted) {
+    if (jsonResponse.length() > 1) {
+      jsonResponse += ",";
+    }
+    jsonResponse += "\"";
+    jsonResponse += key;
+    jsonResponse += "\":";
+    if (quoted) {
+      jsonResponse += "\"";
+    }
+    jsonResponse += value;
+    if (quoted) {
+      jsonResponse += "\"";
+    }
+  };
+  appendField("chip_model", GetDeviceHardware(), true);
+  appendField("cores_count", String(ESP_getChipCores()), true);
+  appendField("chip_revision", String(ESP_getChipRevision()), true);
+  appendField("cpu_frequency", String(ESP.getCpuFreqMHz()), true);
+  appendField("cycle_count", String(ESP.getCycleCount()), false);
+  appendField("mac", ESP_getEfuseMac(), true);
+  appendField("flash_mode", D_TASMOTA_FLASHMODE, true);
 
-  const FlashMode_t flashMode = ESP.getFlashChipMode(); // enum
-  jsonResponse += "\",\"flash_mode\":" + String(flashMode);
-
-#ifdef ESP8266
-  jsonResponse += ",\"flash_chip_size\":" + String(ESP.getFlashChipRealSize());
-#else   // ESP32
-  jsonResponse += ",\"flash_chip_size\":" + String(ESP.getFlashChipSize());
+#ifdef ESP32
+#if ESP_ARDUINO_VERSION_MAJOR >= 4
+  if (const char *imageFlashModeText = gpio_viewer_detail::imageFlashMode()) {
+    appendField("image_flash_mode", imageFlashModeText, true);
+  }
+#endif  // ESP_ARDUINO_VERSION_MAJOR >= 4
+  appendField("flash_chip_size", String(ESP.getFlashChipSize()), false);
+#else   // ESP8266
+  appendField("flash_chip_size", String(ESP.getFlashChipRealSize()), false);
 #endif  // ESP32
-  jsonResponse += ",\"flash_chip_speed\":" + String(ESP.getFlashChipSpeed());
-  jsonResponse += ",\"heap_size\":" + String(ESP_getHeapSize());
-  jsonResponse += ",\"heap_max_alloc\":" + String(ESP_getMaxAllocHeap());
-  jsonResponse += ",\"psram_size\":" + String(ESP_getPsramSize());
-  jsonResponse += ",\"free_psram\":" + String(ESP_getFreePsram());
-  jsonResponse += ",\"psram_max_alloc\":" + String(ESP_getMaxAllocPsram());
-  jsonResponse += ",\"free_heap\":" + String(ESP_getFreeHeap());
-  jsonResponse += ",\"up_time\":\"" + String(millis());
-  jsonResponse += "\",\"sketch_size\":" + String(ESP_getSketchSize());
 
-#ifdef ESP8266
-  String arduinoCoreVersion = "2.7.7";
-#else   // ESP32
-  String arduinoCoreVersion = "3.0.4";
+  appendField("flash_chip_speed", String(ESP_getFlashChipSpeed()), false);
+  appendField("heap_size", String(ESP_getHeapSize()), false);
+  appendField("heap_max_alloc", String(ESP_getMaxAllocHeap()), false);
+  appendField("psram_size", String(ESP_getPsramSize()), false);
+  appendField("free_psram", String(ESP_getFreePsram()), false);
+  appendField("psram_max_alloc", String(ESP_getMaxAllocPsram()), false);
+  appendField("free_heap", String(ESP_getFreeHeap()), false);
+
+#ifdef ESP32
+  size_t heapFree8bit = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+  appendField("heap_free_8bit", String(heapFree8bit), false);
+  size_t heapFree32bit = heap_caps_get_free_size(MALLOC_CAP_32BIT);
+  appendField("heap_free_32bit", String(heapFree32bit), false);
+  size_t heapLargestBlock = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+  appendField("heap_largest_free_block", String(heapLargestBlock), false);
 #endif  // ESP32
-#if defined(ESP_ARDUINO_VERSION_MAJOR) && defined(ESP_ARDUINO_VERSION_MINOR) && defined(ESP_ARDUINO_VERSION_PATCH)
-  arduinoCoreVersion = String(ESP_ARDUINO_VERSION_MAJOR) + "." + String(ESP_ARDUINO_VERSION_MINOR) + "." + String(ESP_ARDUINO_VERSION_PATCH);
-#endif  // ESP_ARDUINO_VERSION_
-  jsonResponse += ",\"arduino_core_version\":\"" + arduinoCoreVersion;
 
-  jsonResponse += "\",\"free_sketch\":" + String(ESP_getFreeSketchSpace());
+  appendField("up_time", String(UpTime() * 1000), true);
+
+#ifdef ESP32
+  uint64_t uptimeUs = static_cast<uint64_t>(esp_timer_get_time());
+  appendField("uptime_us", String(static_cast<unsigned long long>(uptimeUs)), false);
+#endif  // ESP32
+
+  appendField("sketch_size", String(ESP_getSketchSize()), false);
+  appendField("free_sketch", String(ESP_getFreeSketchSpace()), false);
+  String arduinoCoreVersion = ARDUINO_CORE_RELEASE;
+  arduinoCoreVersion.replace("_", ".");
+  appendField("arduino_core_version", arduinoCoreVersion, true);
+
+#ifdef ESP32
+  appendField("sdk_version", String(ESP.getSdkVersion()), true);
+  appendField("idf_version", String(esp_get_idf_version()), true);
+#endif  // ESP32
+
+  String sketchMD5 = ESP.getSketchMD5();   // This takes some time
+  if (sketchMD5.length() > 0) {
+    appendField("sketch_md5", sketchMD5, true);
+  }
+
+#ifdef ESP32
+  appendField("chip_features", GetDeviceFeatures(), false);
+#if ESP_ARDUINO_VERSION_MAJOR >= 4
+  if (const char *bluetoothController = gpio_viewer_detail::bluetoothControllerStatus())
+  {
+    appendField("bluetooth_controller", bluetoothController, true);
+  }
+  const auto network = gpio_viewer_detail::readStationNetworkInfo(WiFi.STA.netif());
+  if (network.mtu > 0)
+  {
+    appendField("network_mtu", String(network.mtu), false);
+  }
+  if (network.hasApInfo)
+  {
+    appendField("wifi_rssi", String(network.rssi), false);
+  }
+  if (network.channel > 0)
+  {
+    appendField("wifi_channel", String(network.channel), false);
+  }
+
+#if SOC_SDMMC_HOST_SUPPORTED
+  portENTER_CRITICAL(&sdmmcBusStatusMux);
+  const auto storage = sdmmcBusStatus;
+  portEXIT_CRITICAL(&sdmmcBusStatusMux);
+  if (storage.clockKHz > 0)
+  {
+    appendField("sdmmc_clock_khz", String(storage.clockKHz), false);
+    appendField("sdmmc_ddr", storage.ddr ? "true" : "false", false);
+    appendField("sdmmc_uhs1", storage.uhs1 ? "true" : "false", false);
+  }
+#endif  // SOC_SDMMC_HOST_SUPPORTED
+
+  const String lastWakeSources = gpio_viewer_detail::lastWakeSourcesJson(esp_sleep_get_wakeup_causes());
+  if (!lastWakeSources.isEmpty())
+  {
+    appendField("last_wake_sources", lastWakeSources, false);
+  }
+#endif  // ESP_ARDUINO_VERSION_MAJOR >= 4
+#endif  // ESP32
+
+  appendField("reset_reason_code", String(ResetReason()), false);
+  appendField("reset_reason", String(GetResetReason()), true);
+
+#if defined(CONFIG_IDF_TARGET_ESP32) || (defined(SOC_TEMP_SENSOR_SUPPORTED) && SOC_TEMP_SENSOR_SUPPORTED)
+  float temperatureC = temperatureRead();
+  if (!isnan(temperatureC)) {
+    appendField("temperature_c", String(temperatureC, 2), false);
+  }
+#endif
+
   jsonResponse += "}";
 #else   // No GV_USE_ESPINFO
   String jsonResponse = "{\"chip_model\":\"" + GetDeviceHardware() + "\"}";
@@ -368,42 +545,140 @@ void GVHandleEspInfo(void) {
 
 void GVHandlePartition(void) {
   String jsonResponse = "["; // Start of JSON array
-#ifdef ESP32
-  bool firstEntry = true;    // Used to format the JSON array correctly
+#ifdef ESP8266
+#ifdef GV_USE_ESPINFO
+  int fl_tasmota = 0x0;
+  int fl_settings = (SETTINGS_LOCATION - CFG_ROTATES) * SPI_FLASH_SEC_SIZE;
+  int fl_filesystem = (FLASH_FS_SIZE) ? FLASH_FS_START * SPI_FLASH_SEC_SIZE : -1;
+  int fl_eeprom = EEPROM_LOCATION * SPI_FLASH_SEC_SIZE;  // eeprom, rfcal, wifi
+  int fl_end = ESP.getFlashChipSize();
+  int fl_ota = ((fl_filesystem > 0x100000) || (fl_eeprom > 0x100000)) ? 0x100000 : -1;
 
-  esp_partition_iterator_t iter = esp_partition_find(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, NULL);
-//  esp_partition_iterator_t iter = esp_partition_find(ESP_PARTITION_TYPE_ANY, ESP_PARTITION_SUBTYPE_ANY, NULL);
-
-  // Loop through partitions
-  while (iter != NULL) {
-    const esp_partition_t *partition = esp_partition_get(iter);
-
-    // Add comma before the next entry if it's not the first
-    if (!firstEntry)
-    {
-      jsonResponse += ",";
-    }
-    firstEntry = false;
-
-    // Append partition information in JSON format
-    jsonResponse += "{";
-    jsonResponse += "\"label\":\"" + String(partition->label) + "\",";
-    jsonResponse += "\"type\":" + String(partition->type) + ",";
-    jsonResponse += "\"subtype\":" + String(partition->subtype) + ",";
-    jsonResponse += "\"address\":\"0x" + String(partition->address, HEX) + "\",";
-    jsonResponse += "\"size\":" + String(partition->size);
-    jsonResponse += "}";
-
-    // Move to next partition
-    iter = esp_partition_next(iter);
+  int fl_settings_pend = fl_eeprom;
+  if (fl_ota > 0) { 
+    fl_settings_pend = fl_ota;
+  }
+  else if (fl_filesystem > 0) {
+    fl_settings_pend = fl_filesystem;
+  }
+  int fl_ota_end = fl_eeprom;
+  if (fl_filesystem > 0) {
+    fl_ota_end = fl_filesystem;
   }
 
-  // Clean up the iterator
-  esp_partition_iterator_release(iter);
+  struct Partition {
+    String label;       // Label, zero-terminated ASCII string
+    uint8_t type;       // 0 = Application, 1 = Data
+    uint8_t subtype;    // 0 = OTA selection, 1 = PHY init data, 16 = OTA0, 17 = OTA1, 131 = LITTLEFS
+    int address;        // Starting address in flash
+    int size;           // Size in bytes
+  };
+
+  static const Partition part_info[] = {
+    { "tasmota", 0, 16, fl_tasmota, fl_settings - fl_tasmota },
+    { "settings", 1, 0, fl_settings, fl_settings_pend - fl_settings },
+    { "ota1", 0, 17, fl_ota, fl_ota_end - fl_ota },
+    { "littlefs", 1, 131, fl_filesystem, fl_eeprom - fl_filesystem  },
+    { "rfcal", 1, 1, fl_eeprom, fl_end - fl_eeprom }
+  };
+
+  for (uint32_t i = 0; i < 5; i++) {
+    if (part_info[i].address != -1) {
+      if (jsonResponse.length() > 2) {
+        jsonResponse += ",";
+      }
+      jsonResponse += "{\"label\":\"" + String(part_info[i].label);
+      jsonResponse += "\",\"type\":" + String(part_info[i].type);
+      jsonResponse += ",\"subtype\":" + String(part_info[i].subtype);
+      jsonResponse += ",\"address\":\"0x" + String(part_info[i].address, HEX);
+      jsonResponse += "\",\"size\":" + String(part_info[i].size) + "}";
+    }
+  }
+#endif  // GV_USE_ESPINFO
+#endif  // ESP8266
+#ifdef ESP32
+  bool firstEntry = true;    // Used to format the JSON array correctly
+  const esp_partition_t *cur_part = esp_ota_get_running_partition();
+
+  auto appendPartitions = [&](esp_partition_type_t type) {
+    esp_partition_iterator_t iter = esp_partition_find(type, ESP_PARTITION_SUBTYPE_ANY, NULL);
+
+    while (iter != NULL) {
+      const esp_partition_t *partition = esp_partition_get(iter);
+
+      if (!firstEntry) {
+        jsonResponse += ",";
+      }
+      firstEntry = false;
+
+      // Append partition information in JSON format
+      jsonResponse += "{";
+
+//      jsonResponse += "\"label\":\"" + String(partition->label) + "\",";
+      String label = partition->label;
+      if (label == "spiffs") {
+        label = "littlefs";
+      }
+      else if ((label == "app0") || (label == "app1")) {
+        if (label = String(cur_part->label)) {
+          label = "tasmota";
+        }
+      }
+      jsonResponse += "\"label\":\"" + label + "\",";
+      jsonResponse += "\"type\":" + String(partition->type) + ",";
+      jsonResponse += "\"subtype\":" + String(partition->subtype) + ",";
+      jsonResponse += "\"address\":\"0x" + String(partition->address, HEX) + "\",";
+      jsonResponse += "\"size\":" + String(partition->size);
+      jsonResponse += "}";
+
+      iter = esp_partition_next(iter); // Move to next partition
+    }
+
+    esp_partition_iterator_release(iter); // Clean up iterator
+  };
+
+  appendPartitions(ESP_PARTITION_TYPE_DATA);
+  appendPartitions(ESP_PARTITION_TYPE_APP);
 #endif  // ESP32
 
   jsonResponse += "]"; // End of JSON array
   GVWebserverSendJson(jsonResponse);
+}
+
+/*-------------------------------------------------------------------------------------------*/
+
+char* GpioLabel(char* out, size_t out_size, int pin) {
+  out[0] = 0;
+  if ((pin >= nitems(Settings->my_gp.io)) || FlashPin(pin)) { return out; }
+  myio template_gp;
+  TemplateGpios(&template_gp);
+  uint32_t sensor_type = Settings->my_gp.io[pin];  // Module config
+  if (!ValidGPIO(pin, template_gp.io[pin])) {
+    sensor_type = template_gp.io[pin];             // Template config
+    if (AGPIO(GPIO_USER) == sensor_type) {         // A user GPIO equals a not connected (=GPIO_NONE) GPIO here
+      sensor_type = GPIO_NONE;
+    }
+  }
+  if (GPIO_NONE == sensor_type) { return out; }
+
+  uint32_t sensor_name_idx = BGPIO(sensor_type);
+  const char *sensor_names = kSensorNames;
+  if (sensor_name_idx > GPIO_FIX_START) {
+    sensor_name_idx = sensor_name_idx - GPIO_FIX_START -1;
+    sensor_names = kSensorNamesFixed;
+  }
+  GetTextIndexed(out, out_size, sensor_name_idx, sensor_names);
+
+  uint32_t nice_list_search = sensor_type & 0xFFE0;
+  for (uint32_t j = 0; j < nitems(kGpioNiceList); j++) {
+    uint32_t nls_idx = pgm_read_word(&kGpioNiceList[j]);
+    if (((nls_idx & 0xFFE0) == nice_list_search) && ((nls_idx & 0x001F) > 0)) {
+      snprintf_P(out, out_size, PSTR("%s%d"), out, (sensor_type & 0x001F) +1);
+      break;
+    }
+  }
+
+  return out;
 }
 
 /*-------------------------------------------------------------------------------------------*/
@@ -422,6 +697,11 @@ void GVHandlePinModes(void) {
       jsonResponse += "{";
       jsonResponse += "\"pin\":\"" + String(i) + "\",";
       jsonResponse += "\"mode\":\"" + String(GV->pinmode[i]) + "\"";
+      char gpio_label[32];
+      if (strlen(GpioLabel(gpio_label, sizeof(gpio_label), i)) > 0) {
+        jsonResponse += ",\"label\":\"" + String(gpio_label) + "\"";
+      }
+
       jsonResponse += "}";
     }
   }
@@ -464,6 +744,17 @@ void GVHandlePinFunctions(void) {
     GVAddPinFunction("Touch", GV->TouchPins[i], &jsonResponse);
   }
   jsonResponse += "]}";
+
+#ifdef GPIOVIEWER_V4_SUPPORTS_GPIO_WAKEUP
+  // Wakeup pins
+  jsonResponse += ",";
+  GVStartPinFunction("Wake-capable", &jsonResponse);
+  for (int i = 0; i < MAX_GPIO_PIN; i++)
+  {
+    GVAddPinFunction("Wake-capable", GVisWakeCapablePin(i), &jsonResponse);
+  }
+  jsonResponse += "]}";
+#endif  // GPIOVIEWER_V4_SUPPORTS_GPIO_WAKEUP
 #endif  // ESP32
 
   jsonResponse += "]}";
@@ -483,7 +774,7 @@ void GVEventDisconnected(void) {
 /*-------------------------------------------------------------------------------------------*/
 
 void GVCloseEvent(void) {
-  if (GV->WebServer) {
+  if (GV->WebServer && GVWebClient.connected()) {
     GVEventSend("{}", "close", millis());                   // Closes web page
     GVEventDisconnected();
   }
@@ -497,12 +788,38 @@ void GVEventSend(const char *message, const char *event, uint32_t id) {
     // generateEventMessage() in AsyncEventSource.cpp
 //    GVWebClient.printf_P(PSTR("retry:1000\nid:%u\nevent:%s\ndata:%s\n\n"), id, event, message);
     GVWebClient.printf_P(PSTR("id:%u\nevent:%s\ndata:%s\n\n"), id, event, message);
+    GV->eventsCount++;
+#ifdef GV_DEBUG
+//    AddLog(LOG_LEVEL_DEBUG, PSTR("IOV: GVEventSend id:%u, event:'%s', data:'%s'"), id, event, message);
+#endif  // GV_DEBUG
   } else {
     GVEventDisconnected();
   }
 }
 
 /*********************************************************************************************/
+
+#ifdef ESP32
+bool GVcheckPinOwnership(void) {
+  const auto owners = gpio_viewer_detail::readPinOwners<MAX_GPIO_PIN>();
+  const auto now = millis();
+
+  // Refresh periodically so clients also recover from a missed event.
+  if (owners == GV->lastPinOwners && now - GV->lastPinOwnershipSent < 5000UL) {
+    return false;
+  }
+  if (GV->eventsCount == 0) {
+    return false;
+  }
+
+  GVEventSend(gpio_viewer_detail::pinOwnersJson(owners).c_str(), "pin-ownership", now);
+  GV->lastPinOwners = owners;
+  GV->lastPinOwnershipSent = now;
+  return true;
+}
+#endif  // ESP32
+
+/*-------------------------------------------------------------------------------------------*/
 
 void GVMonitorTask(void) {
   // Monitor GPIO Values
@@ -589,6 +906,12 @@ void GVMonitorTask(void) {
   if (hasChanges) {
     GVEventSend(jsonMessage.c_str(), "gpio-state", millis());
   }
+
+#ifdef ESP32
+  if (GVcheckPinOwnership()) {
+    hasChanges = true;
+  }
+#endif  // ESP32
 
   if (GV->init_done) {
     GV->init_done--;
@@ -717,7 +1040,7 @@ void CmndGvUrl(void) {
 #define WEB_HANDLE_GV "gv"
 
 const char HTTP_BTN_MENU_GV[] PROGMEM =
-  "<p><form action='" WEB_HANDLE_GV "' method='get' target='_blank'><button>" D_GPIO_VIEWER "</button></form></p>";
+  "<p></p><form action='" WEB_HANDLE_GV "' method='get' target='_blank'><button>" D_GPIO_VIEWER "</button></form>";
 
 void GVSetupAndStart(void) {
   if (!HttpCheckPriviledgedAccess()) { return; }

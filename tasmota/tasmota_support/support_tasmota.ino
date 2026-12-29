@@ -21,6 +21,259 @@
   #include "HttpClientLight.h"
 #endif
 
+#if defined(ESP8266) && defined(USE_EZHOME_ESP8266_HTTPS_OTA) && defined(USE_TLS)
+  #include "WiFiClientSecureLightBearSSL.h"
+  #include <Updater.h>
+
+// Direct HTTPS OTA helper for ESP8266 using BearSSL (supports GitHub Releases
+// multi-hop 302 redirects with long signed Azure Blob URLs, ECDSA + RSA certs,
+// and 16KB TLS records from release-assets.githubusercontent.com).
+// Returns 0 on success, HTTP_UE_TOO_LESS_SPACE on flash space error, or < 0 on failure.
+static int EzHomeEsp8266HttpsOta(const char *initial_url, String &last_error) {
+  const uint8_t kMaxRedirects = 6;
+  const uint16_t kMaxLocationLen = 2048;
+  const uint32_t kStreamTimeoutMs = 15000;
+
+#ifdef USE_WEBSERVER
+  if (Settings->webserver) {
+    StopWebserver();
+  }
+#endif
+  MqttDisconnect();
+
+  uint32_t free_heap = ESP.getFreeHeap();
+  uint32_t max_blk = ESP.getMaxFreeBlockSize();
+  AddLog(LOG_LEVEL_INFO, PSTR("OTA: HTTPS start heap=%u maxblk=%u"), free_heap, max_blk);
+  if (max_blk < 18500) {
+    AddLog(LOG_LEVEL_INFO, PSTR("OTA: Low contiguous heap (%u), attempting anyway"), max_blk);
+  }
+
+  BearSSL::WiFiClientSecure_light client(16384, 512);
+  client.setInsecure();
+  client.setRSAOnly(false);
+  client.setTimeout(kStreamTimeoutMs);
+
+  String current_url(initial_url);
+  for (uint8_t hop = 0; hop <= kMaxRedirects; hop++) {
+    int scheme_idx = current_url.indexOf(F("://"));
+    if (scheme_idx <= 0) {
+      last_error = F("Invalid OTA URL");
+      return -1;
+    }
+    String scheme = current_url.substring(0, scheme_idx);
+    scheme.toLowerCase();
+    bool is_https = (scheme == F("https"));
+    if (!is_https && scheme != F("http")) {
+      last_error = F("Unsupported URL scheme");
+      return -2;
+    }
+    if (!is_https) {
+      // Unexpected downgrade to HTTP; fail loudly so caller does not hang on TLS
+      last_error = F("Redirected to plain HTTP");
+      return -3;
+    }
+
+    int host_start = scheme_idx + 3;
+    int path_start = current_url.indexOf('/', host_start);
+    String host_port = (path_start >= 0) ? current_url.substring(host_start, path_start)
+                                         : current_url.substring(host_start);
+    String path = (path_start >= 0) ? current_url.substring(path_start) : F("/");
+    uint16_t port = 443;
+    int colon_idx = host_port.indexOf(':');
+    String host = host_port;
+    if (colon_idx >= 0) {
+      host = host_port.substring(0, colon_idx);
+      port = (uint16_t)host_port.substring(colon_idx + 1).toInt();
+      if (0 == port) { port = 443; }
+    }
+
+    AddLog(LOG_LEVEL_DEBUG, PSTR("OTA: HTTPS hop %u -> %s:%u (path len %u)"),
+           hop, host.c_str(), port, path.length());
+
+    ESP.wdtFeed();
+    if (!client.connect(host.c_str(), port)) {
+      int tls_err = client.getLastError();
+      char buf[64];
+      snprintf_P(buf, sizeof(buf), PSTR("TLS connect failed (err %d, heap %u)"), tls_err, ESP.getFreeHeap());
+      last_error = buf;
+      AddLog(LOG_LEVEL_INFO, PSTR("OTA: %s"), buf);
+      client.stop();
+      return -10;
+    }
+
+    // Use HTTP/1.0 so server does not use chunked transfer encoding
+    client.print(F("GET "));
+    client.print(path);
+    client.print(F(" HTTP/1.0\r\nHost: "));
+    client.print(host);
+    client.print(F("\r\nUser-Agent: EZHome-OTA\r\nConnection: close\r\n\r\n"));
+
+    // Parse status line and headers without truncating long GitHub Location URLs
+    int status_code = 0;
+    int32_t content_length = -1;
+    String location;
+    bool first_line = true;
+    uint32_t last_rx = millis();
+    String line;
+    line.reserve(128);
+
+    while (client.connected() || client.available()) {
+      if ((millis() - last_rx) > kStreamTimeoutMs) {
+        last_error = F("Header read timeout");
+        client.stop();
+        return -11;
+      }
+      int c = client.read();
+      if (c < 0) {
+        delay(5);
+        ESP.wdtFeed();
+        continue;
+      }
+      last_rx = millis();
+      if (c == '\r') { continue; }
+      if (c == '\n') {
+        if (first_line) {
+          first_line = false;
+          int sp = line.indexOf(' ');
+          if (sp > 0) {
+            status_code = line.substring(sp + 1).toInt();
+          }
+        } else if (line.length() == 0) {
+          break;  // End of headers
+        } else if (line.startsWith(F("Location:")) || line.startsWith(F("location:"))) {
+          location = line.substring(9);
+          location.trim();
+        } else {
+          int col = line.indexOf(':');
+          if (col > 0) {
+            String hname = line.substring(0, col);
+            if (hname.equalsIgnoreCase(F("Location"))) {
+              location = line.substring(col + 1);
+              location.trim();
+            } else if (hname.equalsIgnoreCase(F("Content-Length"))) {
+              String hval = line.substring(col + 1);
+              hval.trim();
+              content_length = hval.toInt();
+            }
+          }
+        }
+        line = "";
+      } else if (line.length() < kMaxLocationLen) {
+        line += (char)c;
+      }
+    }
+
+    AddLog(LOG_LEVEL_DEBUG, PSTR("OTA: HTTP %d len=%d loc_len=%u"),
+           status_code, content_length, location.length());
+
+    if ((status_code == 301) || (status_code == 302) || (status_code == 303) ||
+        (status_code == 307) || (status_code == 308)) {
+      client.stop();
+      if (location.length() == 0) {
+        last_error = F("Redirect missing Location header");
+        return -12;
+      }
+      if (location.startsWith(F("/"))) {
+        current_url = scheme + F("://") + host_port + location;
+      } else {
+        current_url = location;
+      }
+      continue;
+    }
+
+    if (status_code != 200) {
+      char buf[48];
+      snprintf_P(buf, sizeof(buf), PSTR("HTTP error %d"), status_code);
+      last_error = buf;
+      client.stop();
+      return -20;
+    }
+
+    if (content_length <= 0) {
+      last_error = F("Missing Content-Length");
+      client.stop();
+      return HTTP_UE_SERVER_NOT_REPORT_SIZE;
+    }
+
+    AddLog(LOG_LEVEL_INFO, PSTR("OTA: Downloading %d bytes (heap %u)"), content_length, ESP.getFreeHeap());
+    if (!Update.begin((size_t)content_length, U_FLASH)) {
+      int uerr = Update.getError();
+      char buf[48];
+      snprintf_P(buf, sizeof(buf), PSTR("Update.begin failed (err %d)"), uerr);
+      last_error = buf;
+      AddLog(LOG_LEVEL_INFO, PSTR("OTA: %s"), buf);
+      client.stop();
+      if (uerr == UPDATE_ERROR_SPACE) {
+        return HTTP_UE_TOO_LESS_SPACE;
+      }
+      return -30 - uerr;
+    }
+
+    uint8_t buf[1024];
+    size_t written = 0;
+    last_rx = millis();
+    while ((written < (size_t)content_length) && (client.connected() || client.available())) {
+      int avail = client.available();
+      if (avail > 0) {
+        size_t to_read = (size_t)avail;
+        if (to_read > sizeof(buf)) { to_read = sizeof(buf); }
+        size_t remaining = (size_t)content_length - written;
+        if (to_read > remaining) { to_read = remaining; }
+        int got = client.read(buf, to_read);
+        if (got > 0) {
+          size_t w = Update.write(buf, (size_t)got);
+          if (w != (size_t)got) {
+            int uerr = Update.getError();
+            char ebuf[48];
+            snprintf_P(ebuf, sizeof(ebuf), PSTR("Flash write failed (err %d)"), uerr);
+            last_error = ebuf;
+            Update.end(false);
+            client.stop();
+            return -40 - uerr;
+          }
+          written += w;
+          last_rx = millis();
+        }
+      } else {
+        if ((millis() - last_rx) > kStreamTimeoutMs) {
+          last_error = F("Download timeout");
+          Update.end(false);
+          client.stop();
+          return -31;
+        }
+        delay(2);
+      }
+      ESP.wdtFeed();
+      yield();
+    }
+
+    client.stop();
+    if (written != (size_t)content_length) {
+      char ebuf[64];
+      snprintf_P(ebuf, sizeof(ebuf), PSTR("Incomplete download (%u/%d)"), (unsigned)written, content_length);
+      last_error = ebuf;
+      Update.end(false);
+      return -32;
+    }
+
+    if (!Update.end(true)) {
+      int uerr = Update.getError();
+      char ebuf[48];
+      snprintf_P(ebuf, sizeof(ebuf), PSTR("Update.end failed (err %d)"), uerr);
+      last_error = ebuf;
+      return -50 - uerr;
+    }
+
+    AddLog(LOG_LEVEL_INFO, PSTR("OTA: HTTPS update OK (%u bytes)"), (unsigned)written);
+    return 0;
+  }
+
+  last_error = F("Too many redirects");
+  client.stop();
+  return -13;
+}
+#endif  // ESP8266 && USE_EZHOME_ESP8266_HTTPS_OTA && USE_TLS
+
 const char kSleepMode[] PROGMEM = "Dynamic|Normal";
 const char kPrefixes[] PROGMEM = D_CMND "|" D_STAT "|" D_TELE;
 
@@ -389,6 +642,7 @@ void SetAllPower(uint32_t state, uint32_t source) {
     publish_power = false;
   }
   if (((state >= POWER_OFF) && (state <= POWER_TOGGLE)) || (POWER_OFF_FORCE == state))  {
+    power_t current_power = TasmotaGlobal.power;
     power_t all_on = POWER_MASK >> (POWER_SIZE - TasmotaGlobal.devices_present);
     switch (state) {
     case POWER_OFF:
@@ -408,6 +662,13 @@ void SetAllPower(uint32_t state, uint32_t source) {
       TasmotaGlobal.power = 0; 
       break;
     }
+#ifdef USE_SONOFF_IFAN
+    if (IsModuleIfan()) {
+      // Do not touch Fan relays
+      TasmotaGlobal.power &= 0x0001;
+      TasmotaGlobal.power |= (current_power & 0xFFFE);
+    }
+#endif  // USE_SONOFF_IFAN
     SetDevicePower(TasmotaGlobal.power, source);
   }
   if (publish_power) {
@@ -608,10 +869,9 @@ void SetPulseTimer(uint32_t index, uint32_t time)
 
 uint32_t GetPulseTimer(uint32_t index)
 {
-  long time = TimePassedSince(TasmotaGlobal.pulse_timer[index]);
-  if (time < 0) {
-    time *= -1;
-    return (time > 11100) ? (time / 1000) + 100 : (time > 0) ? time / 100 : 0;
+  int32_t time = -TimePassedSince(TasmotaGlobal.pulse_timer[index]);
+  if (TasmotaGlobal.pulse_timer[index] && time > 0) {
+      return (time > 11100) ? (time / 1000) + 100 : time / 100;
   }
   return 0;
 }
@@ -898,6 +1158,15 @@ void MqttShowState(void)
     ResponseAppend_P(PSTR(","));
     MqttShowPWMState();
   }
+  
+  char *hostname = TasmotaGlobal.hostname;
+  uint32_t ipaddress = 0;
+#if defined(ESP32) && defined(USE_ETHERNET)
+  if (static_cast<uint32_t>(EthernetLocalIP()) != 0) {
+    hostname = EthernetHostname();           // Set ethernet as IP connection
+    ipaddress = (uint32_t)EthernetLocalIP();
+  }
+#endif
 
   if (!TasmotaGlobal.global_state.wifi_down) {
     int32_t rssi = WiFi.RSSI();
@@ -905,7 +1174,22 @@ void MqttShowState(void)
       Settings->sta_active +1, EscapeJSONString(SettingsText(SET_STASSID1 + Settings->sta_active)).c_str(), WiFi.BSSIDstr().c_str(), WiFi.channel(),
       WifiGetPhyMode().c_str(), WifiGetRssiAsQuality(rssi), rssi,
       WifiLinkCount(), WifiDowntime().c_str());
+
+    if (static_cast<uint32_t>(WiFi.localIP()) != 0) {
+      hostname = TasmotaGlobal.hostname;     // Overrule ethernet as primary IP connection
+      ipaddress = (uint32_t)WiFi.localIP();
+    }
   }
+#ifdef USE_LOCATION
+  if (Settings->flag6.location_tele) {       // SetOption166 - (Location) Add device location/pose to tele/STATE
+    ResponseAppend_P(PSTR(","));
+    LocationResponseAppend();
+  }
+#endif  // USE_LOCATION
+
+  // I only want to show one active connection for device access
+  ResponseAppend_P(PSTR(",\"" D_CMND_HOSTNAME "\":\"%s\",\"" D_CMND_IPADDRESS "\":\"%_I\""),
+    hostname, ipaddress);
 
   ResponseJsonEnd();
 }
@@ -1103,6 +1387,12 @@ void PerformEverySecond(void)
 {
   TasmotaGlobal.uptime++;
 
+#ifdef ESP8266
+#ifdef USE_ESP8266_DEBUG_HEAP
+  ESP_HeapUsageUpdate();
+#endif  // USE_ESP8266_DEBUG_HEAP
+#endif  // ESP8266
+
   if (POWER_CYCLE_TIME == TasmotaGlobal.uptime) {
     UpdateQuickPowerCycle(false);
   }
@@ -1111,6 +1401,7 @@ void PerformEverySecond(void)
     RtcRebootReset();
 
     Settings->last_module = Settings->module;
+
 
 #ifdef USE_DEEPSLEEP
     if (!(DeepSleepEnabled() && !Settings->flag3.bootcount_update)) {  // SetOption76  - (Deepsleep) Enable incrementing bootcount (1) when deepsleep is enabled
@@ -1121,6 +1412,17 @@ void PerformEverySecond(void)
     }
 #endif
   }
+
+#if defined(ESP32) && defined(USE_HEAP_MAP)
+  if (BOOT_LOOP_TIME == TasmotaGlobal.uptime) {
+    HEAP_MAP(PSTR("boot"))                       // end of boot
+    HeapMapGlobal.boot_done = true;              // with HEAP_MAP_EVENTS_BOOT_ONLY stop logging stages and driver calls
+  } else if (HEAP_MAP_PERIOD && (TasmotaGlobal.uptime > BOOT_LOOP_TIME) && (0 == (TasmotaGlobal.uptime % HEAP_MAP_PERIOD))) {
+    char stage[16];
+    snprintf_P(stage, sizeof(stage), PSTR("up %us"), (unsigned int)TasmotaGlobal.uptime);
+    HeapMap(stage, false);                       // periodic row
+  }
+#endif  // ESP32 and USE_HEAP_MAP
 
   if (TasmotaGlobal.power_on_delay) {
     if (1 == Settings->param[P_POWER_ON_DELAY2]) {       // SetOption47 1
@@ -1176,6 +1478,9 @@ void PerformEverySecond(void)
 #ifdef SYSLOG_UPDATE_SECOND
   SyslogAsync(false);
 #endif  // SYSLOG_UPDATE_SECOND
+#ifdef USE_UFILESYS
+  FileLoggingAsync(false);
+#endif  // USE_UFILESYS
 
   ResetGlobalValues();
 
@@ -1291,7 +1596,7 @@ void Every100mSeconds(void)
 bool CommandsReady(void) {
   bool ready = BACKLOG_EMPTY ;
 #ifdef USE_UFILESYS
-  ready |= UfsExecuteCommandFileReady();
+  ready &= UfsExecuteCommandFileReady();
 #endif  // USE_UFILESYS
   return ready;
 }
@@ -1346,6 +1651,9 @@ void Every250mSeconds(void)
   // Check if log refresh needed in case of fast buffer fill
   MqttPublishLoggingAsync(true);
   SyslogAsync(true);
+#ifdef USE_UFILESYS
+  FileLoggingAsync(true);
+#endif  // USE_UFILESYS
 
 /*-------------------------------------------------------------------------------------------*\
  * Every second at 0.25 second interval
@@ -1353,6 +1661,11 @@ void Every250mSeconds(void)
 
   static int ota_result = 0;
   static uint8_t ota_retry_counter = OTA_ATTEMPTS;
+#if defined(ESP8266) && defined(USE_EZHOME_ESP8266_HTTPS_OTA) && defined(USE_TLS)
+  static String ezhome_ota_error_str;
+  static int ezhome_ota_error = 0;
+  static bool ezhome_used_https = false;
+#endif
 
   switch (TasmotaGlobal.state_250mS) {
   case 0:                                                 // Every x.0 second
@@ -1401,6 +1714,13 @@ void Every250mSeconds(void)
 
             char *bch = strrchr(full_ota_url, '/');         // Only consider filename after last backslash prevent change of urls having "-" in it
             if (bch == nullptr) { bch = full_ota_url; }     // No path found so use filename only
+#if defined(USE_EZHOME_ESP8266_HTTPS_OTA)
+            if ((strcmp_P(bch, PSTR("/EZPlug.bin.gz")) == 0) ||
+                (strcmp_P(bch, PSTR("/EZPlugPlus.bin.gz")) == 0) ||
+                (strcmp_P(bch, PSTR("/EZBulb.bin.gz")) == 0)) {
+              strcpy_P(bch, PSTR("/EZHome-minimal.bin.gz"));
+            } else {
+#endif
             char *ech = strchr(bch, '.');                              // Find file type in filename (none, .ino.bin, .ino.bin.gz, .bin, .bin.gz or .gz)
             if (ech == nullptr) { ech = full_ota_url + strlen(full_ota_url); }  // Point to '/0' at end of full_ota_url becoming an empty string
 
@@ -1413,6 +1733,9 @@ void Every250mSeconds(void)
             if (pch == nullptr) { pch = ech; }                         // No dash so ignore filetype
             *pch = '\0';                                               // full_ota_url = http://domus1:80/api/arduino/tasmota
             snprintf_P(full_ota_url, sizeof(full_ota_url), PSTR("%s-" D_JSON_MINIMAL "%s"), full_ota_url, ota_url_type);  // Minimal filename must be filename-minimal
+#if defined(USE_EZHOME_ESP8266_HTTPS_OTA)
+            }
+#endif
           }
 #endif  // FIRMWARE_MINIMAL
           if (ota_retry_counter < OTA_ATTEMPTS / 2) {
@@ -1469,6 +1792,19 @@ void Every250mSeconds(void)
             httpUpdateLight.setFactory(TasmotaGlobal.ota_factory);
             ota_result = (HTTP_UPDATE_FAILED != httpUpdateLight.update(OTAclient, version));
           }
+#elif defined(ESP8266) && defined(USE_EZHOME_ESP8266_HTTPS_OTA) && defined(USE_TLS)
+          if (strncasecmp_P(full_ota_url, PSTR("https://"), 8) == 0) {
+            ezhome_used_https = true;
+            ezhome_ota_error_str = "";
+            ezhome_ota_error = EzHomeEsp8266HttpsOta(full_ota_url, ezhome_ota_error_str);
+            ota_result = (0 == ezhome_ota_error);
+          } else {
+            ezhome_used_https = false;
+            WiFiClient OTAclient;
+            ESPhttpUpdate.rebootOnUpdate(false);
+            ESPhttpUpdate.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+            ota_result = (HTTP_UPDATE_FAILED != ESPhttpUpdate.update(OTAclient, full_ota_url, version));
+          }
 #else // standard OTA over HTTP
           WiFiClient OTAclient;
           ESPhttpUpdate.rebootOnUpdate(false);
@@ -1476,7 +1812,11 @@ void Every250mSeconds(void)
 #endif
           if (!ota_result) {
 #ifndef FIRMWARE_MINIMAL
+#if defined(ESP8266) && defined(USE_EZHOME_ESP8266_HTTPS_OTA) && defined(USE_TLS)
+            int ota_error = ezhome_used_https ? ezhome_ota_error : ESPhttpUpdate.getLastError();
+#else
             int ota_error = ESPhttpUpdate.getLastError();
+#endif
             DEBUG_CORE_LOG(PSTR("OTA: Error %d"), ota_error);
 #ifdef ESP8266
             if ((HTTP_UE_TOO_LESS_SPACE == ota_error) || (HTTP_UE_BIN_FOR_WRONG_FLASH == ota_error)) {
@@ -1495,7 +1835,15 @@ void Every250mSeconds(void)
           ResponseAppend_P(PSTR(D_JSON_SUCCESSFUL ". " D_JSON_RESTARTING));
           TasmotaGlobal.restart_flag = 5;                 // Allow time for webserver to update console
         } else {
+#if defined(ESP8266) && defined(USE_EZHOME_ESP8266_HTTPS_OTA) && defined(USE_TLS)
+          if (ezhome_used_https) {
+            ResponseAppend_P(PSTR(D_JSON_FAILED " %s"), ezhome_ota_error_str.c_str());
+          } else {
+            ResponseAppend_P(PSTR(D_JSON_FAILED " %s"), ESPhttpUpdate.getLastErrorString().c_str());
+          }
+#else
           ResponseAppend_P(PSTR(D_JSON_FAILED " %s"), ESPhttpUpdate.getLastErrorString().c_str());
+#endif
         }
         ResponseAppend_P(PSTR("\"}"));
         MqttPublishPrefixTopicRulesProcess_P(STAT, PSTR(D_CMND_UPGRADE));
@@ -1616,6 +1964,11 @@ void Every250mSeconds(void)
   case 3:
     {
       if (!TasmotaGlobal.global_state.network_down) {
+#if defined(ESP32) && defined(USE_HEAP_MAP)
+        if (!HeapMapGlobal.network_up) {               // network just connected, before network services start
+          HEAP_MAP(PSTR("network_connect"))
+        }
+#endif  // USE_HEAP_MAP
 #ifdef FIRMWARE_MINIMAL
 //#ifdef CONFIG_IDF_TARGET_ESP32C3
 #ifdef ESP32
@@ -1638,12 +1991,11 @@ void Every250mSeconds(void)
 #ifdef USE_WEBSERVER
         if (Settings->webserver) {
 
-#ifdef ESP8266
-          if (!WifiIsInManagerMode()) { StartWebserver(Settings->webserver); }
-#endif  // ESP8266
-#ifdef ESP32
-          StartWebserver(Settings->webserver);
-#endif  // ESP32
+          bool start_webserver = !WifiIsInManagerMode();  // Keep WifiManager pages while active
+#if defined(ESP32) && defined(USE_ETHERNET)
+          if (EthernetHasIP()) { start_webserver = true; }  // Unless Ethernet is up and needs the normal pages
+#endif  // ESP32 and USE_ETHERNET
+          if (start_webserver) { StartWebserver(Settings->webserver); }
 
 #ifdef USE_DISCOVERY
 #ifdef WEBSERVER_ADVERTISE
@@ -1663,6 +2015,12 @@ void Every250mSeconds(void)
         // send FUNC_NETWORK_UP to all modules
 //        AddLog(LOG_LEVEL_DEBUG_MORE, PSTR("WIF: Sending FUNC_NETWORK_UP"));
         XdrvXsnsCall(FUNC_NETWORK_UP);
+#if defined(ESP32) && defined(USE_HEAP_MAP)
+        if (!HeapMapGlobal.network_up) {               // FUNC_NETWORK_UP is sent every second, log only on transition to up
+          HeapMapGlobal.network_up = true;
+          HEAP_MAP(PSTR("network_started"))      // network services (webserver, mDNS, ...) started
+        }
+#endif  // USE_HEAP_MAP
 
         MqttCheck();
       } else {
@@ -1674,6 +2032,9 @@ void Every250mSeconds(void)
         // send FUNC_NETWORK_DOWN to all modules
 //        AddLog(LOG_LEVEL_DEBUG_MORE, PSTR("WIF: Sending FUNC_NETWORK_DOWN"));
         XdrvXsnsCall(FUNC_NETWORK_DOWN);
+#if defined(ESP32) && defined(USE_HEAP_MAP)
+        HeapMapGlobal.network_up = false;
+#endif  // USE_HEAP_MAP
       }                                           // Every x.75 second
     }
     break;
@@ -1768,8 +2129,11 @@ void ArduinoOtaLoop(void)
 
 /********************************************************************************************/
 
-void SerialInput(void)
-{
+void SerialInput(void) {
+#ifdef USE_XYZMODEM
+  if (XYZModemActive(TXMP_TASCONSOLE)) { return; }
+#endif  // USE_XYZMODEM
+
   static uint32_t serial_polling_window = 0;
   static bool serial_buffer_overrun = false;
 
@@ -1799,11 +2163,28 @@ void SerialInput(void)
 #endif  // ESP8266
 /*-------------------------------------------------------------------------------------------*/
 
+#ifdef USE_IMPROV
+    if (ImprovSerialInput(TasmotaGlobal.serial_in_buffer,
+                          TasmotaGlobal.serial_in_byte_counter,
+                          (char)TasmotaGlobal.serial_in_byte)) {
+      TasmotaGlobal.serial_in_byte_counter = 0;
+      continue;
+    }
+#endif  // USE_IMPROV
+
+/*-------------------------------------------------------------------------------------------*/
+
     if (XdrvCall(FUNC_SERIAL)) {
       TasmotaGlobal.serial_in_byte_counter = 0;
       Serial.flush();
       return;
     }
+
+/*-------------------------------------------------------------------------------------------*/
+
+#ifdef USE_XYZMODEM
+    if (XYZModemStart(TXMP_TASCONSOLE, TasmotaGlobal.serial_in_byte)) { return; }
+#endif  // USE_XYZMODEM
 
 /*-------------------------------------------------------------------------------------------*/
 
@@ -1820,6 +2201,11 @@ void SerialInput(void)
           serial_buffer_overrun = true;                                            // Signal overrun but continue reading input to flush until '\n' (EOL)
         }
       }
+#ifdef USE_SERIAL_BACKSPACE
+      else if (TasmotaGlobal.serial_in_byte == 0x08 && TasmotaGlobal.serial_in_byte_counter > 0) { // Backspace (BS) - remove last char from buffer
+        TasmotaGlobal.serial_in_byte_counter--;
+      }
+#endif  // USE_SERIAL_BACKSPACE
     } else {
       if (TasmotaGlobal.serial_in_byte || Settings->flag.mqtt_serial_raw) {        // Any char between 1 and 127 or any char (0 - 255) - CMND_SERIALSEND3
         bool in_byte_is_delimiter =                                                // Char is delimiter when...
@@ -1864,7 +2250,7 @@ void SerialInput(void)
 
     if (!Settings->flag.mqtt_serial && (TasmotaGlobal.serial_in_byte == '\n')) {   // CMND_SERIALSEND and CMND_SERIALLOG
       TasmotaGlobal.serial_in_buffer[TasmotaGlobal.serial_in_byte_counter] = 0;    // Serial data completed
-      TasmotaGlobal.seriallog_level = (Settings->seriallog_level < LOG_LEVEL_INFO) ? (uint8_t)LOG_LEVEL_INFO : Settings->seriallog_level;
+      SetMinimumSeriallog();
       if (serial_buffer_overrun) {
         AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_COMMAND "Serial buffer overrun"));
       } else {
@@ -1917,12 +2303,34 @@ void SerialInput(void)
 String console_buffer = "";
 
 void TasConsoleInput(void) {
+#ifdef USE_XYZMODEM
+  if (XYZModemActive(TXMP_TASCONSOLE)) { return; }
+#endif  // USE_XYZMODEM
+
   static bool console_buffer_overrun = false;
 
   while (TasConsole.available()) {
     delay(0);
     char console_in_byte = TasConsole.read();
 
+#ifdef USE_IMPROV
+    if (ImprovSerialInput(console_buffer.c_str(),
+                          console_buffer.length(),
+                          console_in_byte)) {
+      console_buffer = "";
+      continue;
+    }
+#endif  // USE_IMPROV
+
+#ifdef USE_XYZMODEM
+    if (XYZModemStart(TXMP_TASCONSOLE, console_in_byte)) { return; }
+#endif  // USE_XYZMODEM
+
+#ifdef USE_SERIAL_BACKSPACE
+    if (console_in_byte == 0x08 && console_buffer.length() > 0) { // Backspace (BS) - remove last char from buffer
+      console_buffer.remove(console_buffer.length() - 1);
+    } else
+#endif  // USE_SERIAL_BACKSPACE
     if (isprint(console_in_byte)) {                       // Any char between 32 and 127
       if (console_buffer.length() < INPUT_BUFFER_SIZE) {  // Add char to string if it still fits
         console_buffer += console_in_byte;
@@ -1931,7 +2339,7 @@ void TasConsoleInput(void) {
       }
     }
     else if (console_in_byte == '\n') {
-      TasmotaGlobal.seriallog_level = (Settings->seriallog_level < LOG_LEVEL_INFO) ? (uint8_t)LOG_LEVEL_INFO : Settings->seriallog_level;
+      SetMinimumSeriallog();
       if (console_buffer_overrun) {
         AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_COMMAND "USB buffer overrun"));
       } else {
@@ -1952,6 +2360,10 @@ void TasConsoleInput(void) {
 
 void GpioInit(void)
 {
+#ifdef SOC_GP_LDO_SUPPORTED
+  LdoInit();                                               // Power IO banks before any GPIO use
+#endif  // SOC_GP_LDO_SUPPORTED
+
   if (!ValidModule(Settings->module)) {
     uint32_t module = MODULE;
     if (!ValidModule(MODULE)) {
@@ -1969,10 +2381,6 @@ void GpioInit(void)
   SetModuleType();
 
 //  AddLog(LOG_LEVEL_DEBUG, PSTR("DBG: Used GPIOs %d"), GPIO_SENSOR_END);
-
-#ifdef ESP8266
-  ConvertGpios();
-#endif  // ESP8266
 
   for (uint32_t i = 0; i < nitems(Settings->user_template.gp.io); i++) {
     if ((Settings->user_template.gp.io[i] >= AGPIO(GPIO_SENSOR_END)) && (Settings->user_template.gp.io[i] < AGPIO(GPIO_USER))) {
@@ -2101,6 +2509,21 @@ void GpioInit(void)
 
 //  AddLog(LOG_LEVEL_DEBUG, PSTR("DBG: TasmotaGlobal.gpio_pin %*_V"), nitems(TasmotaGlobal.gpio_pin), (uint8_t*)TasmotaGlobal.gpio_pin);
 
+#ifdef ESP32
+  // Initialize native monostable relays when power
+  // restoration is disabled and startup state is OFF.
+  if (!Settings->flag.save_state &&
+      (POWER_ALL_OFF == Settings->poweronstate)) {
+    for (uint32_t i = 0; i < MAX_RELAYS; i++) {
+      if (PinUsed(GPIO_REL1, i) &&
+          !bitRead(TasmotaGlobal.rel_bistable, i)) {
+        DigitalWrite(GPIO_REL1, i,
+                     bitRead(TasmotaGlobal.rel_inverted, i));
+      }
+    }
+  }
+#endif  // ESP32
+
   if (ResetReasonPowerOn()) {
     TasmotaGlobal.power_on_delay = Settings->param[P_POWER_ON_DELAY2];  // SetOption47 - Delay switching relays to reduce power surge at power on
     if (TasmotaGlobal.power_on_delay) {
@@ -2114,13 +2537,29 @@ void GpioInit(void)
     }
   }
 
-  analogWriteRange(Settings->pwm_range);      // Default is 1023 (Arduino.h)
-  analogWriteFreq(Settings->pwm_frequency);   // Default is 1000 (core_esp8266_wiring_pwm.c)
-
 #ifdef ESP8266
   if ((2 == Pin(GPIO_TXD)) || (H801 == TasmotaGlobal.module_type)) { Serial.set_tx(2); }
   SetSerialSwap();
 #endif
+
+#if defined(ESP32) && defined(USE_USB_CDC_CONSOLE)
+  // The command console falls back to UART0 when no USB host is detected at boot
+  // (see tasmota.ino, "Fall back to serial port"). On SoCs whose default UART0 pins
+  // are ordinary GPIOs (ESP32-S3 43/44, C3/C6 20/21) a template may assign them to
+  // another function. UART0 keeps driving those pads, which silently corrupts that
+  // function, so release the console rather than the pins.
+  if (tasconsole_serial &&
+      (TasmotaGlobal.gpio_pin[(uint32_t)SOC_TX0] || TasmotaGlobal.gpio_pin[(uint32_t)SOC_RX0])) {
+    AddLog(LOG_LEVEL_INFO, PSTR("CMD: Serial console released, GPIO%d/GPIO%d used by template"),
+           (int)SOC_TX0, (int)SOC_RX0);
+    TasmotaGlobal.seriallog_level = 0;    // Stop logging to a console that is about to go away
+    Settings->seriallog_level = 0;
+    Serial.flush();
+    Serial.end();                         // Detaches the pads so the template function owns them
+    TasConsole = Serial;                  // Refresh the copy, it must not point at a released UART
+    tasconsole_serial = false;
+  }
+#endif  // ESP32 && USE_USB_CDC_CONSOLE
 
   uint32_t sspi_mosi = (PinUsed(GPIO_SSPI_SCLK) && PinUsed(GPIO_SSPI_MOSI)) ? SPI_MOSI : SPI_NONE;
   uint32_t sspi_miso = (PinUsed(GPIO_SSPI_SCLK) && PinUsed(GPIO_SSPI_MISO)) ? SPI_MISO : SPI_NONE;
@@ -2189,25 +2628,6 @@ void GpioInit(void)
       digitalWrite(i, 0);
     }
 
-/*
-  // Until 20210726
-
-    // Set any non-used GPIO to INPUT - Related to resetPins() in support_legacy_cores.ino
-    // Doing it here solves relay toggles at restart.
-#if CONFIG_IDF_TARGET_ESP32C3
-    else if (((i < 11) || (i > 17)) && (GPIO_NONE == mpin)) {  // Skip SPI flash interface
-      if (!((20 == i) || (21 == i))) {             // Skip serial
-        pinMode(i, INPUT);
-      }
-    }
-#else // CONFIG_IDF_TARGET_ESP32C3
-    else if (((i < 6) || (i > 11)) && (GPIO_NONE == mpin)) {  // Skip SPI flash interface
-      if (!((1 == i) || (3 == i))) {             // Skip serial
-        pinMode(i, INPUT);
-      }
-    }
-#endif // CONFIG_IDF_TARGET_ESP32C3
-*/
 #ifdef ESP8266
     // Set any non-used GPIO to INPUT - Related to resetPins() in support_legacy_cores.ino
     // Doing it here solves relay toggles at restart.
@@ -2229,46 +2649,21 @@ void GpioInit(void)
   }
 
   if (Settings->param[P_POWER_ON_DELAY]) {                 // SetOption46 - Allow Wemos D1 power to stabilize before starting I2C polling for devices powered locally
-    uint32_t init_delay = Settings->param[P_POWER_ON_DELAY] * 10;
-    AddLog(LOG_LEVEL_DEBUG, PSTR("INI: SO46 Wait %d msec"), init_delay);
+    uint32_t init_delay = Settings->param[P_POWER_ON_DELAY] * 10;     // 1 .. 200 = 10 .. 2000 msec delay
+    if (Settings->param[P_POWER_ON_DELAY] > 200) {                 
+      init_delay = (Settings->param[P_POWER_ON_DELAY] - 200) * 1000;  // 201 .. 255 = 1 .. 55 seconds delay for devices like DALI gear to become ready
+    }
+    float fdelay = (float)init_delay * 0.001f;
+    AddLog(LOG_LEVEL_DEBUG, PSTR("INI: SO46 Wait %3_f sec"), &fdelay);
     delay(init_delay);
   }
 
 #ifdef USE_I2C
-/*
-  if (PinUsed(GPIO_I2C_SCL) && PinUsed(GPIO_I2C_SDA)) {
-    TasmotaGlobal.i2c_enabled[0] = I2cBegin(Pin(GPIO_I2C_SDA), Pin(GPIO_I2C_SCL));
-#ifdef ESP32
-    if (TasmotaGlobal.i2c_enabled[0]) {
-      AddLog(LOG_LEVEL_INFO, PSTR("I2C: Bus1 using GPIO%02d(SCL) and GPIO%02d(SDA)"), Pin(GPIO_I2C_SCL), Pin(GPIO_I2C_SDA));
-    }
-#endif
-  }
-#ifdef ESP32
-  if (PinUsed(GPIO_I2C_SCL, 1) && PinUsed(GPIO_I2C_SDA, 1)) {
-    TasmotaGlobal.i2c_enabled[1] = I2cBegin(Pin(GPIO_I2C_SDA, 1), Pin(GPIO_I2C_SCL, 1), 1);
-    if (TasmotaGlobal.i2c_enabled[1]) {
-      AddLog(LOG_LEVEL_INFO, PSTR("I2C: Bus2 using GPIO%02d(SCL) and GPIO%02d(SDA)"), Pin(GPIO_I2C_SCL, 1), Pin(GPIO_I2C_SDA, 1));
-    }
-  }
-#endif
-*/
-  uint32_t max_bus = 1;
-#ifdef USE_I2C_BUS2
-  max_bus = 2;
-#endif  // USE_I2C_BUS2
-  for (uint32_t bus = 0; bus < max_bus; bus++) {
+  for (uint32_t bus = 0; bus < MAX_I2C; bus++) {
     if (PinUsed(GPIO_I2C_SCL, bus) && PinUsed(GPIO_I2C_SDA, bus)) {
       if (I2cBegin(Pin(GPIO_I2C_SDA, bus), Pin(GPIO_I2C_SCL, bus), bus)) {
-        if (0 == bus) { 
-          TasmotaGlobal.i2c_enabled[0] = true;
-        }
-#ifdef USE_I2C_BUS2
-        else { 
-          TasmotaGlobal.i2c_enabled[1] = true;
-        }
+        TasmotaGlobal.i2c_enabled[bus] = true;
         AddLog(LOG_LEVEL_INFO, PSTR("I2C: Bus%d using GPIO%02d(SCL) and GPIO%02d(SDA)"), bus +1, Pin(GPIO_I2C_SCL, bus), Pin(GPIO_I2C_SDA, bus));
-#endif  // USE_I2C_BUS2
       }
     }
   }
@@ -2304,6 +2699,19 @@ void GpioInit(void)
   XdrvCall(FUNC_SETUP_RING1);                              // Setup RTC hardware
   XsnsXdrvCall(FUNC_SETUP_RING2);                          // Setup hardware supporting virtual switches/buttons/relays
 
+#ifndef FIRMWARE_MINIMAL
+  if (Settings->virtual_relays > 0) {                      // (VRelay) Number of virtual relays
+    uint32_t relay_offset = TasmotaGlobal.devices_present;
+    uint32_t relay_max = Settings->virtual_relays;
+    relay_max -= UpdateDevicesPresent(relay_max);
+    if (relay_max) {
+      TasmotaGlobal.vrelay_first = relay_offset + 1;
+      TasmotaGlobal.vrelay_last = relay_offset + relay_max;
+      VRelayLog();
+    }
+  }
+#endif  // FIRMWARE_MINIMAL
+
   TasmotaGlobal.light_type = LT_BASIC;                     // Use basic PWM control if SetOption15 = 0
 
   if (XdrvCall(FUNC_MODULE_INIT)) {                        // Init and claim single module (like tuya, armtronix, ifan, light)
@@ -2323,7 +2731,9 @@ void GpioInit(void)
   }
 #endif  // ESP8266
 
+  analogWriteRange(Settings->pwm_range);      // Default is 1023 (Arduino.h)
   GpioInitPwm();
+  analogWriteFreq(Settings->pwm_frequency);   // Default is 1000 (core_esp8266_wiring_pwm.c) (Moved after init PWM #25155)
 
   for (uint32_t i = 0; i < MAX_LEDS; i++) {
     if (PinUsed(GPIO_LED1, i)) {
