@@ -457,7 +457,7 @@ const char HTTP_COUNTER[] PROGMEM =
   "<br><div id='t' style='text-align:center;'></div>";
 
 #ifndef EZHOME_VERSION
-#define EZHOME_VERSION "5.0.0-beta1"
+#define EZHOME_VERSION "5.0.0-beta2"
 #endif
 
 const char HTTP_END[] PROGMEM =

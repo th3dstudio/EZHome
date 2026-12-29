@@ -14,8 +14,21 @@
 
 // -- EZHome Firmware Version ---------------------
 #ifndef EZHOME_VERSION
-#define EZHOME_VERSION "5.0.0-beta1"
+#define EZHOME_VERSION "5.0.0-beta2"
 #endif
+
+// -- Rock-Solid Wi-Fi Defaults (all products) ----
+#define EZHOME_WIFI_OUTPUT_POWER     200               // 20.0 dBm (ESP8266: 20.0 dBm; ESP32-C3: unlocks 19.5 dBm max step)
+#undef WIFI_NO_SLEEP
+#define WIFI_NO_SLEEP                true              // [SetOption127] Keep Wi-Fi radio awake (WIFI_NONE_SLEEP)
+#undef WIFI_ARP_INTERVAL
+#define WIFI_ARP_INTERVAL            30                // [SetOption41] Gratuitous ARP keepalive every 30s
+#undef WIFI_SCAN_AT_RESTART
+#define WIFI_SCAN_AT_RESTART         true              // [SetOption56] Scan and connect to strongest AP at boot
+#undef WIFI_SCAN_REGULARLY
+#define WIFI_SCAN_REGULARLY          true              // [SetOption57] Rescan every 44 min for stronger AP
+#undef WIFI_MAX_RETRY_RESTART
+#define WIFI_MAX_RETRY_RESTART       20                // Self-heal reboot after ~4-5 min if Wi-Fi stack wedges
 
 // -- Common EZHome Defaults (all products) -------
 #undef GUI_SHOW_HOSTNAME

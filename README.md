@@ -25,6 +25,7 @@ Key highlights:
 - **Automatic 2-step fallback** via shared HTTPS-capable `EZHome-minimal.bin.gz` on ESP8266 if a device ever lacks space for a single-step upgrade
 - **Pre-calibrated US 120V power monitoring** (`BL0937` / `HLW8012`) tuned with a Kill-A-Watt for both `EZPlug+` and `EZPlug V2`
 - **Local-first control**: Home Assistant Discovery, native Tasmota Discovery, mDNS (`<Hostname>.local`), WeMo emulation on `EZPlug` / `EZPlug+`, Matter enabled by default on `EZPlug V2`, and OctoPrint-Tasmota compatibility
+- **Rock-solid Wi-Fi defaults** across all 4 products: `20.0 dBm` TX power (`19.5 dBm` max step on ESP32-C3), Wi-Fi radio no-sleep (`SetOption127 1`, keeping CPU `Sleep 50`), gratuitous ARP every 30s (`SetOption41 30`), strongest-AP boot scan (`SetOption56 1`), 44-minute stronger-AP rescan (`SetOption57 1`), and faster ~5-minute self-heal reboot (`WIFI_MAX_RETRY_RESTART 20`)
 - **Smooth lighting defaults** on `EZBulb` (`light_fade` enabled, White Blend Mode enabled, default dimmer 100%)
 
 ---
@@ -48,9 +49,9 @@ Key highlights:
 >
 > Always upload **`EZPlugV2.bin`** when updating an existing plug through the Web UI (`Configuration` -> `Firmware Upgrade` -> `Upgrade by file upload`). **`EZPlugV2.factory.bin`** is ONLY for fresh serial flashing at offset `0x0` and includes the bootloader, partition table, and safeboot partition.
 
-### 1. Initial Upgrade to `5.0.0-beta1` (Web UI Upload)
+### 1. Initial Upgrade to `5.0.0-beta2` (Web UI Upload)
 
-Because older ESP8266 releases lacked HTTPS OTA support (and V4.1 hid the OTA menu on `EZPlug V2`), install `5.0.0-beta1` once via the device Web UI (`Configuration` -> `Firmware Upgrade` -> `Upgrade by file upload`):
+Because older ESP8266 releases lacked HTTPS OTA support (and V4.1 hid the OTA menu on `EZPlug V2`), install `5.0.0-beta2` once via the device Web UI (`Configuration` -> `Firmware Upgrade` -> `Upgrade by file upload`):
 
 - **EZPlug V1:** upload `EZPlug.bin.gz`
 - **EZPlug+ V1:** upload `EZPlugPlus.bin.gz`
@@ -59,13 +60,13 @@ Because older ESP8266 releases lacked HTTPS OTA support (and V4.1 hid the OTA me
 
 ### 2. Apply Updated Defaults (Keep Wi-Fi)
 
-After the device reboots onto `5.0.0-beta1`, open `Console` in the Web UI and run:
+After the device reboots onto `5.0.0-beta2`, open `Console` in the Web UI and run:
 
 ```text
 Reset 4
 ```
 
-This resets firmware settings to EZHome defaults (including the updated US 120V power calibrations, branding, and Stable GitHub Releases OTA URL) while **preserving your Wi-Fi credentials**.
+This resets firmware settings to EZHome defaults (including the updated US 120V power calibrations, rock-solid Wi-Fi defaults, branding, and Stable GitHub Releases OTA URL) while **preserving your Wi-Fi credentials**.
 
 ### 3. Future Updates (One-Click OTA & Channel Selector)
 
@@ -82,7 +83,7 @@ Pick your channel and click **Start Upgrade**. Your chosen channel is saved on t
 | Branch | Purpose |
 | :--- | :--- |
 | **`master`** | Last stable released firmware (`V4.1` until `5.0.0` is promoted to stable) |
-| **`beta`** | Active testing branch matching the rolling GitHub `beta` pre-release (`5.0.0-beta1`) |
+| **`beta`** | Active testing branch matching the rolling GitHub `beta` pre-release (`5.0.0-beta2`) |
 
 > [!NOTE]
 > **Using Vanilla Tasmota Instead?**
