@@ -14,7 +14,7 @@
 
 // -- EZHome Firmware Version ---------------------
 #ifndef EZHOME_VERSION
-#define EZHOME_VERSION "5.0.0-beta3"
+#define EZHOME_VERSION "5.0.0"
 #endif
 
 // -- Rock-Solid Wi-Fi Defaults (all products) ----

@@ -59,7 +59,7 @@ Use `#008b9c` (0%) -> `#82cbe1` (48%) -> `#db6c04` (100%) on hero banners, logos
 
 ## EZHome Repository & Firmware Rules
 
-- **Branches:** Keep `master` at the last stable release (`V4.1` until `5.0.0` is promoted). Do all active development and testing on `beta`.
+- **Branches:** Keep `master` at the last stable release (`V5.0.0`). Do all active development and testing on `beta`.
 - **Rolling Beta Release:** Tag `beta` (`prerelease=true`) hosts testing binaries. Never overwrite `/releases/latest` with beta builds.
 - **No Bricking Sealed Hardware:** Every build must be forensically checked before release:
   - ESP8266 targets (`EZPlug`, `EZPlugPlus`, `EZBulb`, `EZHome-minimal`): `magic=0xE9`, `DOUT (3)`, `1MB`, `40MHz`, valid gzip round-trip, and `bin + bin.gz < 1,028,096` bytes.

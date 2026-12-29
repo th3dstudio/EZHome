@@ -4,6 +4,7 @@
 
 <p>
   <a href="https://github.com/th3dstudio/EZHome/releases" target="_blank" rel="noopener"><img src="https://img.shields.io/badge/Firmware_Releases-GitHub-db6c04?style=for-the-badge" alt="GitHub Firmware Releases"></a>
+  <a href="https://github.com/th3dstudio/EZFinder/releases/latest" target="_blank" rel="noopener"><img src="https://img.shields.io/badge/EZFinder_Windows_Tool-Download-008b9c?style=for-the-badge" alt="Download TH3D EZFinder for Windows"></a>
   <a href="https://th3dstudio.com/" target="_blank" rel="noopener"><img src="https://img.shields.io/badge/TH3D_Store-TH3DStudio.com-008b9c?style=for-the-badge" alt="TH3D Studio Store"></a>
   <a href="https://th3dstudio.com/support/" target="_blank" rel="noopener"><img src="https://img.shields.io/badge/Docs_%26_Guides-Support_Portal-006f7d?style=for-the-badge" alt="TH3D Support Portal"></a>
   <a href="https://community.th3dstudio.com/" target="_blank" rel="noopener"><img src="https://img.shields.io/badge/Discourse_Forum-Maker_Community-181a1f?style=for-the-badge" alt="TH3D Maker Community Discourse Forum"></a>
@@ -44,25 +45,30 @@ Key highlights:
 
 <p><img src=".github/assets/header-updating.svg" alt="Updating Your EZHome Devices" width="100%"></p>
 
+> [!TIP]
+> **Easiest Way to Find & Update Your Devices on Windows: [TH3D EZFinder](https://github.com/th3dstudio/EZFinder/releases/latest)**
+>
+> Download the free, open-source **[TH3D EZFinder](https://github.com/th3dstudio/EZFinder)** single-file Windows utility (`EZFinder.exe`) to automatically scan your home network for **EZPlug**, **EZPlug+**, **EZPlug V2**, **EZBulb**, **OctoPrint (EZPi)**, and **Klipper** devices. EZFinder pulls the latest EZHome firmware directly from GitHub, backs up each device's settings, checks chip compatibility, asks you to double-check every selection, skips devices that are already up to date, and updates multiple devices safely with one click.
+
 > [!WARNING]
 > **Pick the Right File for `EZPlug V2`!**
 >
 > Always upload **`EZPlugV2.bin`** when updating an existing plug through the Web UI (`Configuration` -> `Firmware Upgrade` -> `Upgrade by file upload`). **`EZPlugV2.factory.bin`** is ONLY for fresh serial flashing at offset `0x0` and includes the bootloader, partition table, and safeboot partition.
 
-### 1. Initial Upgrade to `5.0.0-beta3` (Web UI Upload or TH3D EZFinder)
+### 1. Initial Upgrade to `V5.0.0` (Web UI Upload or TH3D EZFinder)
 
-Because older ESP8266 releases lacked HTTPS OTA support (and V4.1 hid the OTA menu on `EZPlug V2`), install `5.0.0-beta3` once via the device Web UI (`Configuration` -> `Firmware Upgrade` -> `Upgrade by file upload`) or bulk-update your whole network using **[TH3D EZFinder](https://github.com/th3dstudio/EZFinder)** (`EZFinder.exe`):
+Because older ESP8266 releases lacked HTTPS OTA support (and V4.1 hid the OTA menu on `EZPlug V2`), install `V5.0.0` once via the device Web UI (`Configuration` -> `Firmware Upgrade` -> `Upgrade by file upload`) or bulk-update your whole network using **[TH3D EZFinder](https://github.com/th3dstudio/EZFinder)** (`EZFinder.exe`):
 
 - **EZPlug V1:** upload `EZPlug.bin.gz`
 - **EZPlug+ V1:** upload `EZPlugPlus.bin.gz`
 - **EZBulb V1:** upload `EZBulb.bin.gz`
 - **EZPlug V2:** upload `EZPlugV2.bin`
 
-> **Devices on `5.0.0-beta1` or `5.0.0-beta2`:** Those earlier betas used the single-stage high-RAM ESP8266 HTTPS OTA client. Upload `5.0.0-beta3` once via file upload (or EZFinder) to switch to the new two-stage low-RAM Range HTTPS OTA engine.
+> **Devices on `5.0.0-beta1` or `5.0.0-beta2`:** Those earlier betas used the single-stage high-RAM ESP8266 HTTPS OTA client. Upload `V5.0.0` once via file upload (or EZFinder) to switch to the two-stage low-RAM Range HTTPS OTA engine.
 
 ### 2. Apply Updated Defaults (Keep Wi-Fi)
 
-After the device reboots onto `5.0.0-beta3`, open `Console` in the Web UI and run:
+After the device reboots onto `V5.0.0`, open `Console` in the Web UI and run:
 
 ```text
 Reset 4
@@ -84,8 +90,8 @@ Pick your channel and click **Start Upgrade**. Your chosen channel is saved on t
 
 | Branch | Purpose |
 | :--- | :--- |
-| **`master`** | Last stable released firmware (`V4.1` until `5.0.0` is promoted to stable) |
-| **`beta`** | Active testing branch matching the rolling GitHub `beta` pre-release (`5.0.0-beta3`) |
+| **`master`** | Current stable released firmware (`V5.0.0`) |
+| **`beta`** | Active testing branch matching the rolling GitHub `beta` pre-release tag |
 
 > [!NOTE]
 > **Using Vanilla Tasmota Instead?**
