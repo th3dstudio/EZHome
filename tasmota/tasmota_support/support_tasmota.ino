@@ -25,269 +25,534 @@
   #include "WiFiClientSecureLightBearSSL.h"
   #include <Updater.h>
 
-// Inner helper so BearSSL client buffers are always freed before returning or restarting the webserver.
-static int EzHomeEsp8266HttpsOtaImpl(const char *initial_url, String &last_error) {
-  const uint8_t kMaxRedirects = 6;
-  const uint16_t kMaxLocationLen = 2048;
-  const uint32_t kStreamTimeoutMs = 15000;
-  const size_t kStreamBufSize = 512;
+struct EzHomeHttpResp {
+  int status_code;
+  int32_t content_length;
+  int32_t total_size;
+  bool conn_close;
+  String location;
+};
 
-  BearSSL::WiFiClientSecure_light client(16384, 512);
-  client.setInsecure();
-  client.setRSAOnly(false);
-  client.setTimeout(kStreamTimeoutMs);
+static int EzHomeParseHttpsUrl(const String &url, String &host, uint16_t &port,
+                               String &path, String &host_port, String &last_error) {
+  int scheme_idx = url.indexOf(F("://"));
+  if (scheme_idx <= 0) {
+    last_error = F("Invalid OTA URL");
+    return -1;
+  }
+  String scheme = url.substring(0, scheme_idx);
+  scheme.toLowerCase();
+  if (scheme == F("http")) {
+    last_error = F("Redirected to plain HTTP");
+    return -3;
+  }
+  if (scheme != F("https")) {
+    last_error = F("Unsupported URL scheme");
+    return -2;
+  }
 
-  String current_url(initial_url);
-  for (uint8_t hop = 0; hop <= kMaxRedirects; hop++) {
-    int scheme_idx = current_url.indexOf(F("://"));
-    if (scheme_idx <= 0) {
-      last_error = F("Invalid OTA URL");
-      return -1;
+  int host_start = scheme_idx + 3;
+  int path_start = url.indexOf('/', host_start);
+  host_port = (path_start >= 0) ? url.substring(host_start, path_start)
+                                : url.substring(host_start);
+  path = (path_start >= 0) ? url.substring(path_start) : F("/");
+  port = 443;
+  int colon_idx = host_port.indexOf(':');
+  host = host_port;
+  if (colon_idx >= 0) {
+    host = host_port.substring(0, colon_idx);
+    port = (uint16_t)host_port.substring(colon_idx + 1).toInt();
+    if (0 == port) { port = 443; }
+  }
+  if (host.length() == 0) {
+    last_error = F("Invalid OTA host");
+    return -1;
+  }
+  return 0;
+}
+
+static bool EzHomeReadHttpHeaders(BearSSL::WiFiClientSecure_light &client,
+                                  EzHomeHttpResp &resp, uint32_t timeout_ms,
+                                  String &last_error) {
+  const uint16_t kMaxHeaderLineLen = 2048;
+  resp.status_code = 0;
+  resp.content_length = -1;
+  resp.total_size = -1;
+  resp.conn_close = false;
+  resp.location = "";
+
+  bool first_line = true;
+  bool got_headers_end = false;
+  uint32_t last_rx = millis();
+  String line;
+  line.reserve(128);
+
+  while (client.connected() || client.available()) {
+    if ((millis() - last_rx) > timeout_ms) {
+      last_error = F("Header read timeout");
+      return false;
     }
-    String scheme = current_url.substring(0, scheme_idx);
-    scheme.toLowerCase();
-    bool is_https = (scheme == F("https"));
-    if (!is_https && scheme != F("http")) {
-      last_error = F("Unsupported URL scheme");
-      return -2;
+    int c = client.read();
+    if (c < 0) {
+      delay(5);
+      ESP.wdtFeed();
+      continue;
     }
-    if (!is_https) {
-      // Unexpected downgrade to HTTP; fail loudly so caller does not hang on TLS
-      last_error = F("Redirected to plain HTTP");
-      return -3;
-    }
-
-    int host_start = scheme_idx + 3;
-    int path_start = current_url.indexOf('/', host_start);
-    String host_port = (path_start >= 0) ? current_url.substring(host_start, path_start)
-                                         : current_url.substring(host_start);
-    String path = (path_start >= 0) ? current_url.substring(path_start) : F("/");
-    uint16_t port = 443;
-    int colon_idx = host_port.indexOf(':');
-    String host = host_port;
-    if (colon_idx >= 0) {
-      host = host_port.substring(0, colon_idx);
-      port = (uint16_t)host_port.substring(colon_idx + 1).toInt();
-      if (0 == port) { port = 443; }
-    }
-
-    AddLog(LOG_LEVEL_DEBUG, PSTR("OTA: HTTPS hop %u -> %s:%u (path len %u)"),
-           hop, host.c_str(), port, path.length());
-
-    ESP.wdtFeed();
-    if (!client.connect(host.c_str(), port)) {
-      int tls_err = client.getLastError();
-      char ebuf[64];
-      snprintf_P(ebuf, sizeof(ebuf), PSTR("TLS connect failed (err %d, heap %u)"), tls_err, ESP.getFreeHeap());
-      last_error = ebuf;
-      AddLog(LOG_LEVEL_INFO, PSTR("OTA: %s"), ebuf);
-      client.stop();
-      return -10;
-    }
-
-    // Use HTTP/1.0 so server does not use chunked transfer encoding
-    client.print(F("GET "));
-    client.print(path);
-    client.print(F(" HTTP/1.0\r\nHost: "));
-    client.print(host);
-    client.print(F("\r\nUser-Agent: EZHome-OTA\r\nConnection: close\r\n\r\n"));
-
-    // Parse status line and headers without truncating long GitHub Location URLs
-    int status_code = 0;
-    int32_t content_length = -1;
-    String location;
-    bool first_line = true;
-    uint32_t last_rx = millis();
-    String line;
-    line.reserve(128);
-
-    while (client.connected() || client.available()) {
-      if ((millis() - last_rx) > kStreamTimeoutMs) {
-        last_error = F("Header read timeout");
-        client.stop();
-        return -11;
-      }
-      int c = client.read();
-      if (c < 0) {
-        delay(5);
-        ESP.wdtFeed();
-        continue;
-      }
-      last_rx = millis();
-      if (c == '\r') { continue; }
-      if (c == '\n') {
-        if (first_line) {
-          first_line = false;
-          int sp = line.indexOf(' ');
-          if (sp > 0) {
-            status_code = line.substring(sp + 1).toInt();
-          }
-        } else if (line.length() == 0) {
-          break;  // End of headers
-        } else {
-          int col = line.indexOf(':');
-          if (col > 0) {
-            String hname = line.substring(0, col);
-            if (hname.equalsIgnoreCase(F("Location"))) {
-              location = line.substring(col + 1);
-              location.trim();
-            } else if (hname.equalsIgnoreCase(F("Content-Length"))) {
-              String hval = line.substring(col + 1);
-              hval.trim();
-              content_length = hval.toInt();
+    last_rx = millis();
+    if (c == '\r') { continue; }
+    if (c == '\n') {
+      if (first_line) {
+        first_line = false;
+        int sp = line.indexOf(' ');
+        if (sp > 0) {
+          resp.status_code = line.substring(sp + 1).toInt();
+        }
+      } else if (line.length() == 0) {
+        got_headers_end = true;
+        break;
+      } else {
+        int col = line.indexOf(':');
+        if (col > 0) {
+          String hname = line.substring(0, col);
+          if (hname.equalsIgnoreCase(F("Location"))) {
+            resp.location = line.substring(col + 1);
+            resp.location.trim();
+          } else if (hname.equalsIgnoreCase(F("Content-Length"))) {
+            String hval = line.substring(col + 1);
+            hval.trim();
+            resp.content_length = hval.toInt();
+          } else if (hname.equalsIgnoreCase(F("Content-Range"))) {
+            int slash = line.indexOf('/', col + 1);
+            if (slash > 0) {
+              String tval = line.substring(slash + 1);
+              tval.trim();
+              if (tval != F("*")) {
+                resp.total_size = tval.toInt();
+              }
+            }
+          } else if (hname.equalsIgnoreCase(F("Connection"))) {
+            String hval = line.substring(col + 1);
+            hval.trim();
+            if (hval.equalsIgnoreCase(F("close"))) {
+              resp.conn_close = true;
             }
           }
         }
-        line = "";
-      } else if (line.length() < kMaxLocationLen) {
-        line += (char)c;
       }
+      line = "";
+    } else if (line.length() < kMaxHeaderLineLen) {
+      line += (char)c;
+    }
+  }
+
+  if (!got_headers_end || (resp.status_code == 0)) {
+    last_error = F("Incomplete HTTP headers");
+    return false;
+  }
+  return true;
+}
+
+static bool EzHomeConnectAsset(BearSSL::WiFiClientSecure_light &client,
+                               const char *host, uint16_t port,
+                               bool &use_rsa_only, String &last_error) {
+  ESP.wdtFeed();
+  client.setRSAOnly(use_rsa_only);
+  if (client.connect(host, port)) {
+    return true;
+  }
+  int tls_err = client.getLastError();
+  client.stop();
+
+  // Retry once with ECDSA enabled for custom non-RSA HTTPS servers if heap permits
+  if (use_rsa_only &&
+      (tls_err != ERR_CANT_RESOLVE_IP) &&
+      (tls_err != ERR_TCP_CONNECT) &&
+      (tls_err != ERR_OOM) &&
+      (ESP.getFreeHeap() >= 20000)) {
+    AddLog(LOG_LEVEL_INFO, PSTR("OTA: RSA connect err %d, retrying with ECDSA (heap %u)"),
+           tls_err, ESP.getFreeHeap());
+    use_rsa_only = false;
+    client.setRSAOnly(false);
+    ESP.wdtFeed();
+    if (client.connect(host, port)) {
+      return true;
+    }
+    tls_err = client.getLastError();
+    client.stop();
+  }
+
+  char ebuf[64];
+  snprintf_P(ebuf, sizeof(ebuf), PSTR("TLS connect failed (err %d, heap %u)"), tls_err, ESP.getFreeHeap());
+  last_error = ebuf;
+  AddLog(LOG_LEVEL_INFO, PSTR("OTA: %s"), ebuf);
+  return false;
+}
+
+// Two-stage low-RAM HTTPS OTA for ESP8266:
+//   Stage 1: 1024/512 ECDSA (MFLN negotiated) for github.com HEAD redirects (~13.6 KB peak RAM)
+//   Stage 2: 6144/512 RSA-first + 4KB HTTP/1.1 Range keep-alive for asset download (~16.7 KB peak RAM)
+static int EzHomeEsp8266HttpsOtaImpl(const char *initial_url, String &last_error) {
+  const uint8_t kMaxRedirects = 6;
+  const uint8_t kMaxReconnects = 5;
+  const uint32_t kStreamTimeoutMs = 15000;
+  const size_t kRangeChunkSize = 4096;
+  const size_t kStreamBufSize = 512;
+
+  String current_url(initial_url);
+  uint8_t hop = 0;
+
+  // Stage 1: Resolve github.com redirects using small MFLN-capable ECDSA buffers
+  while (hop <= kMaxRedirects) {
+    String host, path, host_port;
+    uint16_t port = 443;
+    int perr = EzHomeParseHttpsUrl(current_url, host, port, path, host_port, last_error);
+    if (perr != 0) { return perr; }
+
+    String host_lc = host;
+    host_lc.toLowerCase();
+    bool is_github_redirect_host = (host_lc == F("github.com")) || host_lc.endsWith(F(".github.com"));
+    if (!is_github_redirect_host) {
+      break;
     }
 
-    AddLog(LOG_LEVEL_DEBUG, PSTR("OTA: HTTP %d len=%d loc_len=%u"),
-           status_code, content_length, location.length());
+    int status_code = 0;
+    String location;
+    {
+      BearSSL::WiFiClientSecure_light client(1024, 512);
+      client.setInsecure();
+      client.setRSAOnly(false);
+      client.setTimeout(kStreamTimeoutMs);
 
+      AddLog(LOG_LEVEL_INFO, PSTR("OTA: HTTPS hop %u -> %s:%u (heap %u)"),
+             hop, host.c_str(), port, ESP.getFreeHeap());
+      ESP.wdtFeed();
+      if (!client.connect(host.c_str(), port)) {
+        int tls_err = client.getLastError();
+        char ebuf[64];
+        snprintf_P(ebuf, sizeof(ebuf), PSTR("TLS connect failed (err %d, heap %u)"), tls_err, ESP.getFreeHeap());
+        last_error = ebuf;
+        AddLog(LOG_LEVEL_INFO, PSTR("OTA: %s"), ebuf);
+        client.stop();
+        return -10;
+      }
+
+      client.print(F("HEAD "));
+      client.print(path);
+      client.print(F(" HTTP/1.0\r\nHost: "));
+      client.print(host);
+      client.print(F("\r\nUser-Agent: EZHome-OTA\r\nConnection: close\r\n\r\n"));
+
+      EzHomeHttpResp resp;
+      bool hok = EzHomeReadHttpHeaders(client, resp, kStreamTimeoutMs, last_error);
+      client.stop();
+      if (!hok) {
+        return -11;
+      }
+      status_code = resp.status_code;
+      location = resp.location;
+    }  // Stage 1 BearSSL buffers freed before next hop or Stage 2
+
+    AddLog(LOG_LEVEL_INFO, PSTR("OTA: HTTP %d loc_len=%u"), status_code, location.length());
     if ((status_code == 301) || (status_code == 302) || (status_code == 303) ||
         (status_code == 307) || (status_code == 308)) {
-      client.stop();
       if (location.length() == 0) {
         last_error = F("Redirect missing Location header");
         return -12;
       }
       if (location.startsWith(F("/"))) {
-        current_url = scheme + F("://") + host_port + location;
+        current_url = String(F("https://")) + host_port + location;
       } else {
         current_url = location;
       }
+      hop++;
       continue;
     }
-
-    if (status_code != 200) {
-      char ebuf[48];
-      snprintf_P(ebuf, sizeof(ebuf), PSTR("HTTP error %d"), status_code);
-      last_error = ebuf;
-      client.stop();
-      return -20;
+    if ((status_code == 200) || (status_code == 405)) {
+      break;
     }
+    char ebuf[48];
+    snprintf_P(ebuf, sizeof(ebuf), PSTR("HTTP error %d"), status_code);
+    last_error = ebuf;
+    return -20;
+  }
 
-    if (content_length <= 0) {
-      last_error = F("Missing Content-Length");
-      client.stop();
-      return HTTP_UE_SERVER_NOT_REPORT_SIZE;
-    }
+  // Stage 2: Download asset with 6144/512 RSA-first BearSSL + 4KB HTTP Range keep-alive
+  while (hop <= kMaxRedirects) {
+    String host, path, host_port;
+    uint16_t port = 443;
+    int perr = EzHomeParseHttpsUrl(current_url, host, port, path, host_port, last_error);
+    if (perr != 0) { return perr; }
 
-    AddLog(LOG_LEVEL_INFO, PSTR("OTA: Downloading %d bytes (heap %u)"), content_length, ESP.getFreeHeap());
-    if (!Update.begin((size_t)content_length, U_FLASH)) {
-      int uerr = Update.getError();
-      char ebuf[48];
-      snprintf_P(ebuf, sizeof(ebuf), PSTR("Update.begin failed (err %d)"), uerr);
-      last_error = ebuf;
-      AddLog(LOG_LEVEL_INFO, PSTR("OTA: %s"), ebuf);
-      client.stop();
-      if (uerr == UPDATE_ERROR_SPACE) {
-        return HTTP_UE_TOO_LESS_SPACE;
+    AddLog(LOG_LEVEL_INFO, PSTR("OTA: Asset hop %u -> %s:%u (heap %u)"),
+           hop, host.c_str(), port, ESP.getFreeHeap());
+
+    bool redirected = false;
+    int final_err = 0;
+    {
+      BearSSL::WiFiClientSecure_light client(6144, 512);
+      client.setInsecure();
+      bool use_rsa_only = true;
+      client.setRSAOnly(use_rsa_only);
+      client.setTimeout(kStreamTimeoutMs);
+
+      uint8_t *buf = (uint8_t *)malloc(kStreamBufSize);
+      if (!buf) {
+        last_error = F("Out of memory for OTA buffer");
+        return -33;
       }
-      return -30 - uerr;
-    }
 
-    // Allocate streaming buffer on the heap to stay well inside ESP8266's 4KB cont stack
-    uint8_t *buf = (uint8_t *)malloc(kStreamBufSize);
-    if (!buf) {
-      last_error = F("Out of memory for OTA buffer");
-      Update.end(false);
-      client.stop();
-      return -33;
-    }
+      size_t offset = 0;
+      size_t total_size = 0;
+      bool update_started = false;
+      bool range_mode = true;
+      uint8_t reconnects = 0;
 
-    int err = 0;
-    size_t written = 0;
-    last_rx = millis();
-    while ((written < (size_t)content_length) && (client.connected() || client.available())) {
-      int avail = client.available();
-      if (avail > 0) {
-        size_t to_read = (size_t)avail;
-        if (to_read > kStreamBufSize) { to_read = kStreamBufSize; }
-        size_t remaining = (size_t)content_length - written;
-        if (to_read > remaining) { to_read = remaining; }
-        int got = client.read(buf, to_read);
-        if (got > 0) {
-          size_t w = Update.write(buf, (size_t)got);
-          if (w != (size_t)got) {
-            int uerr = Update.getError();
-            char ebuf[48];
-            snprintf_P(ebuf, sizeof(ebuf), PSTR("Flash write failed (err %d)"), uerr);
-            last_error = ebuf;
-            Update.end(false);
-            err = -40 - uerr;
+      while (!update_started || (offset < total_size)) {
+        if (!client.connected()) {
+          if (update_started) {
+            if (!range_mode || (reconnects >= kMaxReconnects)) {
+              char ebuf[64];
+              snprintf_P(ebuf, sizeof(ebuf), PSTR("Incomplete download (%u/%u)"), (unsigned)offset, (unsigned)total_size);
+              last_error = ebuf;
+              final_err = -32;
+              break;
+            }
+            reconnects++;
+            AddLog(LOG_LEVEL_INFO, PSTR("OTA: Reconnect %u/%u at %u/%u"),
+                   reconnects, kMaxReconnects, (unsigned)offset, (unsigned)total_size);
+            delay(100);
+          }
+          if (!EzHomeConnectAsset(client, host.c_str(), port, use_rsa_only, last_error)) {
+            if (update_started && range_mode && (reconnects < kMaxReconnects)) {
+              continue;
+            }
+            final_err = -10;
             break;
           }
-          written += w;
-          last_rx = millis();
         }
-      } else {
-        if ((millis() - last_rx) > kStreamTimeoutMs) {
-          last_error = F("Download timeout");
-          Update.end(false);
-          err = -31;
+
+        size_t end = (update_started && (offset + kRangeChunkSize > total_size))
+                       ? (total_size - 1)
+                       : (offset + kRangeChunkSize - 1);
+
+        client.print(F("GET "));
+        client.print(path);
+        client.print(F(" HTTP/1.1\r\nHost: "));
+        client.print(host);
+        client.print(F("\r\nUser-Agent: EZHome-OTA\r\nRange: bytes="));
+        client.print((unsigned)offset);
+        client.print('-');
+        client.print((unsigned)end);
+        client.print(F("\r\nConnection: keep-alive\r\n\r\n"));
+
+        EzHomeHttpResp resp;
+        if (!EzHomeReadHttpHeaders(client, resp, kStreamTimeoutMs, last_error)) {
+          client.stop();
+          if (update_started && range_mode && (reconnects < kMaxReconnects)) {
+            continue;
+          }
+          final_err = -11;
           break;
         }
-        delay(2);
+
+        if (!update_started &&
+            ((resp.status_code == 301) || (resp.status_code == 302) ||
+             (resp.status_code == 303) || (resp.status_code == 307) ||
+             (resp.status_code == 308))) {
+          client.stop();
+          if (resp.location.length() == 0) {
+            last_error = F("Redirect missing Location header");
+            final_err = -12;
+            break;
+          }
+          if (resp.location.startsWith(F("/"))) {
+            current_url = String(F("https://")) + host_port + resp.location;
+          } else {
+            current_url = resp.location;
+          }
+          AddLog(LOG_LEVEL_INFO, PSTR("OTA: HTTP %d loc_len=%u"), resp.status_code, resp.location.length());
+          redirected = true;
+          hop++;
+          break;
+        }
+
+        size_t chunk_rem = 0;
+        if (resp.status_code == 206) {
+          if (!update_started) {
+            if (resp.total_size <= 0) {
+              last_error = F("Missing Content-Range total");
+              final_err = HTTP_UE_SERVER_NOT_REPORT_SIZE;
+              break;
+            }
+            total_size = (size_t)resp.total_size;
+            AddLog(LOG_LEVEL_INFO, PSTR("OTA: Downloading %u bytes (heap %u, range)"),
+                   (unsigned)total_size, ESP.getFreeHeap());
+            if (!Update.begin(total_size, U_FLASH)) {
+              int uerr = Update.getError();
+              char ebuf[48];
+              snprintf_P(ebuf, sizeof(ebuf), PSTR("Update.begin failed (err %d)"), uerr);
+              last_error = ebuf;
+              AddLog(LOG_LEVEL_INFO, PSTR("OTA: %s"), ebuf);
+              final_err = (uerr == UPDATE_ERROR_SPACE) ? HTTP_UE_TOO_LESS_SPACE : (-30 - uerr);
+              break;
+            }
+            update_started = true;
+            range_mode = true;
+          }
+          if ((resp.content_length <= 0) || (offset + (size_t)resp.content_length > total_size)) {
+            last_error = F("Invalid Range Content-Length");
+            final_err = -21;
+            break;
+          }
+          chunk_rem = (size_t)resp.content_length;
+        } else if (!update_started && (resp.status_code == 200)) {
+          if (resp.content_length <= 0) {
+            last_error = F("Missing Content-Length");
+            final_err = HTTP_UE_SERVER_NOT_REPORT_SIZE;
+            break;
+          }
+          total_size = (size_t)resp.content_length;
+          AddLog(LOG_LEVEL_INFO, PSTR("OTA: Downloading %u bytes (heap %u, stream)"),
+                 (unsigned)total_size, ESP.getFreeHeap());
+          if (!Update.begin(total_size, U_FLASH)) {
+            int uerr = Update.getError();
+            char ebuf[48];
+            snprintf_P(ebuf, sizeof(ebuf), PSTR("Update.begin failed (err %d)"), uerr);
+            last_error = ebuf;
+            AddLog(LOG_LEVEL_INFO, PSTR("OTA: %s"), ebuf);
+            final_err = (uerr == UPDATE_ERROR_SPACE) ? HTTP_UE_TOO_LESS_SPACE : (-30 - uerr);
+            break;
+          }
+          update_started = true;
+          range_mode = false;
+          chunk_rem = total_size;
+        } else {
+          char ebuf[48];
+          snprintf_P(ebuf, sizeof(ebuf), PSTR("HTTP error %d"), resp.status_code);
+          last_error = ebuf;
+          final_err = -20;
+          break;
+        }
+
+        uint32_t last_rx = millis();
+        bool write_failed = false;
+        while ((chunk_rem > 0) && (client.connected() || client.available())) {
+          int avail = client.available();
+          if (avail > 0) {
+            size_t to_read = (size_t)avail;
+            if (to_read > kStreamBufSize) { to_read = kStreamBufSize; }
+            if (to_read > chunk_rem) { to_read = chunk_rem; }
+            int got = client.read(buf, to_read);
+            if (got > 0) {
+              size_t w = Update.write(buf, (size_t)got);
+              if (w != (size_t)got) {
+                int uerr = Update.getError();
+                char ebuf[48];
+                snprintf_P(ebuf, sizeof(ebuf), PSTR("Flash write failed (err %d)"), uerr);
+                last_error = ebuf;
+                final_err = -40 - uerr;
+                write_failed = true;
+                break;
+              }
+              offset += w;
+              chunk_rem -= w;
+              last_rx = millis();
+            }
+          } else {
+            if ((millis() - last_rx) > kStreamTimeoutMs) {
+              last_error = F("Download timeout");
+              break;
+            }
+            delay(2);
+          }
+          ESP.wdtFeed();
+          yield();
+        }
+
+        if (write_failed) {
+          break;
+        }
+
+        if (chunk_rem > 0) {
+          client.stop();
+          if (range_mode && (reconnects < kMaxReconnects)) {
+            // Resume at exact unwritten offset on next iteration
+            continue;
+          }
+          char ebuf[64];
+          snprintf_P(ebuf, sizeof(ebuf), PSTR("Incomplete download (%u/%u)"), (unsigned)offset, (unsigned)total_size);
+          last_error = ebuf;
+          final_err = -32;
+          break;
+        }
+
+        if (resp.conn_close || !client.connected()) {
+          client.stop();
+        }
       }
-      ESP.wdtFeed();
-      yield();
+
+      free(buf);
+      client.stop();
+
+      if (redirected) {
+        continue;
+      }
+
+      if (final_err != 0) {
+        if (update_started) { Update.end(false); }
+        return final_err;
+      }
+
+      if (offset != total_size) {
+        char ebuf[64];
+        snprintf_P(ebuf, sizeof(ebuf), PSTR("Incomplete download (%u/%u)"), (unsigned)offset, (unsigned)total_size);
+        last_error = ebuf;
+        if (update_started) { Update.end(false); }
+        return -32;
+      }
+
+      if (!Update.end(true)) {
+        int uerr = Update.getError();
+        char ebuf[48];
+        snprintf_P(ebuf, sizeof(ebuf), PSTR("Update.end failed (err %d)"), uerr);
+        last_error = ebuf;
+        return -50 - uerr;
+      }
+
+      AddLog(LOG_LEVEL_INFO, PSTR("OTA: HTTPS update OK (%u bytes)"), (unsigned)offset);
+      return 0;
     }
-
-    free(buf);
-    client.stop();
-
-    if (err != 0) {
-      return err;
-    }
-
-    if (written != (size_t)content_length) {
-      char ebuf[64];
-      snprintf_P(ebuf, sizeof(ebuf), PSTR("Incomplete download (%u/%d)"), (unsigned)written, content_length);
-      last_error = ebuf;
-      Update.end(false);
-      return -32;
-    }
-
-    if (!Update.end(true)) {
-      int uerr = Update.getError();
-      char ebuf[48];
-      snprintf_P(ebuf, sizeof(ebuf), PSTR("Update.end failed (err %d)"), uerr);
-      last_error = ebuf;
-      return -50 - uerr;
-    }
-
-    AddLog(LOG_LEVEL_INFO, PSTR("OTA: HTTPS update OK (%u bytes)"), (unsigned)written);
-    return 0;
   }
 
   last_error = F("Too many redirects");
-  client.stop();
   return -13;
 }
 
-// Direct HTTPS OTA helper for ESP8266 using BearSSL (supports GitHub Releases
-// multi-hop 302 redirects with long signed Azure Blob URLs, ECDSA + RSA certs,
-// and 16KB TLS records from release-assets.githubusercontent.com).
+// Direct HTTPS OTA helper for ESP8266 using BearSSL.
+// Frees Webserver and mDNS before allocating TLS buffers, then restores them on failure.
 // Returns 0 on success, HTTP_UE_TOO_LESS_SPACE on flash space error, or < 0 on failure.
 static int EzHomeEsp8266HttpsOta(const char *initial_url, String &last_error) {
 #ifdef USE_WEBSERVER
-  if (Settings->webserver) {
-    StopWebserver();
+  StopWebserverFree();
+#endif
+#ifdef USE_DISCOVERY
+  if (Mdns.begun) {
+    MDNS.end();
+    Mdns.begun = 0;
   }
 #endif
   MqttDisconnect();
+  ResponseClear();
+  delay(50);
+  yield();
 
   uint32_t free_heap = ESP.getFreeHeap();
   uint32_t max_blk = ESP.getMaxFreeBlockSize();
   AddLog(LOG_LEVEL_INFO, PSTR("OTA: HTTPS start heap=%u maxblk=%u"), free_heap, max_blk);
 
-  // Hard OOM guard: WiFiClientSecure_light allocates 16709B RX buffer with unchecked new[]
+  // Guard for Stage 2 BearSSL allocation (6469B contiguous RX + 597B TX + 3.3KB ctx + 4.8KB RSA thunk)
   int result;
-  if ((max_blk < 19000) || (free_heap < 25000)) {
+  if ((max_blk < 7500) || (free_heap < 17500)) {
     char ebuf[64];
     snprintf_P(ebuf, sizeof(ebuf), PSTR("Low heap (%u/%u), reboot and retry"), max_blk, free_heap);
     last_error = ebuf;
@@ -298,6 +563,12 @@ static int EzHomeEsp8266HttpsOta(const char *initial_url, String &last_error) {
   }
 
   if (result != 0) {
+#ifdef USE_DISCOVERY
+    StartMdns();
+#ifdef WEBSERVER_ADVERTISE
+    MdnsAddServiceHttp();
+#endif
+#endif
 #ifdef USE_WEBSERVER
     if (Settings->webserver) {
       StartWebserver(Settings->webserver);

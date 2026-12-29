@@ -374,7 +374,8 @@ const char HTTP_SCRIPT_EZHOME_OTA[] PROGMEM =
     "if(v=='0'){o.value='" OTA_URL "';d.style.display='none';}"
     "else if(v=='1'){o.value='" OTA_URL_BETA "';d.style.display='none';}"
     "else{d.style.display='block';}"
-  "}";
+  "}"
+  "wl(function(){ezOc(eb('oc').value);});";
 
 const char HTTP_FORM_UPG_EZHOME[] PROGMEM =
   "<br><b>Update Channel</b><br>"
@@ -384,7 +385,7 @@ const char HTTP_FORM_UPG_EZHOME[] PROGMEM =
   "<option value='2'%s>Custom URL</option>"
   "</select><br>"
   "<div id='od' style='display:%s;'>"
-  "<br><b>" D_OTA_URL "</b><br><input id='o' placeholder=\"OTA_URL\" value=\"%s\"><br>"
+  "<br><b>" D_OTA_URL "</b><br><input id='o' name='o' placeholder=\"OTA_URL\" value=\"%s\"><br>"
   "</div>"
   "<br><button type='submit'>" D_START_UPGRADE "</button></form>"
   "</fieldset><br><br>";
@@ -457,7 +458,7 @@ const char HTTP_COUNTER[] PROGMEM =
   "<br><div id='t' style='text-align:center;'></div>";
 
 #ifndef EZHOME_VERSION
-#define EZHOME_VERSION "5.0.0-beta2"
+#define EZHOME_VERSION "5.0.0-beta3"
 #endif
 
 const char HTTP_END[] PROGMEM =
@@ -746,6 +747,14 @@ void StopWebserver(void) {
     Webserver->close();
     Web.state = HTTP_OFF;
     AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_HTTP D_WEBSERVER_STOPPED));
+  }
+}
+
+void StopWebserverFree(void) {
+  StopWebserver();
+  if (Webserver) {
+    delete Webserver;
+    Webserver = nullptr;
   }
 }
 
